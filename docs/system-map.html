@@ -1,0 +1,1144 @@
+<title>RateGuard Runtime Topology</title>
+<style>
+  :root {
+    --void:    #07090d;
+    --panel:   #0b0f15;
+    --panel-2: #0e131a;
+    --rule:    #1a212c;
+    --rule-2:  #232c39;
+    --dim:     #59636f;
+    --mid:     #8b97a5;
+    --text:    #c6ced9;
+    --bright:  #eaf0f7;
+    --accent:  #3e7bfa;
+    --accent-d:#1d3a70;
+    --payload: #8fbcff;
+    --warn:    #c9903c;
+    --fail:    #b8564b;
+    --face-t:  #1a222d;
+    --face-l:  #10161e;
+    --face-r:  #151d27;
+    --edge:    #2c384a;
+    --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  }
+
+  * { box-sizing: border-box; }
+
+  html, body {
+    margin: 0;
+    height: 100%;
+    background: var(--void);
+    color: var(--text);
+    font-family: var(--mono);
+    font-size: 13px;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  button, select { font: inherit; color: inherit; }
+
+  .shell {
+    height: 100%;
+    min-height: 100vh;
+    display: grid;
+    grid-template-rows: auto 1fr auto;
+    background: var(--void);
+  }
+
+  /* ---------- top strip ---------- */
+
+  .strip {
+    display: flex;
+    align-items: stretch;
+    border-bottom: 1px solid var(--rule);
+    background: var(--panel);
+    overflow-x: auto;
+  }
+
+  .cell {
+    padding: 10px 18px;
+    border-right: 1px solid var(--rule);
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    justify-content: center;
+    white-space: nowrap;
+  }
+
+  .cell .k {
+    font-size: 9px;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: var(--dim);
+  }
+
+  .cell .v {
+    font-size: 13px;
+    color: var(--bright);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .cell.repo .v { letter-spacing: -0.01em; }
+  .cell.repo .k { color: var(--dim); }
+
+  .controls {
+    margin-left: auto;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 14px;
+    border-left: 1px solid var(--rule);
+  }
+
+  .controls label {
+    font-size: 9px;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: var(--dim);
+  }
+
+  select, .btn {
+    background: var(--panel-2);
+    border: 1px solid var(--rule-2);
+    border-radius: 3px;
+    padding: 5px 10px;
+    font-size: 11px;
+    letter-spacing: 0.06em;
+    cursor: pointer;
+    color: var(--text);
+  }
+
+  select { padding-right: 22px; }
+
+  .btn {
+    text-transform: uppercase;
+    letter-spacing: 0.1em;
+    font-size: 10px;
+    color: var(--mid);
+  }
+
+  .btn:hover, select:hover { border-color: var(--accent-d); color: var(--bright); }
+  .btn[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+
+  :focus-visible { outline: 1px solid var(--accent); outline-offset: 1px; }
+
+  /* ---------- body ---------- */
+
+  .body {
+    display: grid;
+    grid-template-columns: 208px minmax(0, 1fr) 316px;
+    min-height: 0;
+  }
+
+  .rail, .panel {
+    background: var(--panel);
+    overflow-y: auto;
+    min-height: 0;
+  }
+
+  .rail { border-right: 1px solid var(--rule); }
+  .panel { border-left: 1px solid var(--rule); }
+
+  .rail h2, .stage h2 {
+    margin: 0;
+    padding: 12px 14px 8px;
+    font-size: 9px;
+    font-weight: 500;
+    letter-spacing: 0.16em;
+    text-transform: uppercase;
+    color: var(--dim);
+  }
+
+  .group {
+    font-size: 9px;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: var(--dim);
+    padding: 14px 14px 6px;
+    border-top: 1px solid var(--rule);
+  }
+
+  .rail .group:first-of-type { border-top: none; }
+
+  .mod {
+    display: grid;
+    grid-template-columns: 26px 1fr auto;
+    align-items: center;
+    gap: 8px;
+    width: calc(100% - 20px);
+    margin: 3px 10px;
+    padding: 7px 8px;
+    background: transparent;
+    border: 1px solid var(--rule);
+    border-radius: 3px;
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .mod .code {
+    font-size: 9px;
+    color: var(--dim);
+    letter-spacing: 0.08em;
+  }
+
+  .mod .nm { font-size: 11.5px; color: var(--text); }
+  .mod .n  { font-size: 10px; color: var(--dim); font-variant-numeric: tabular-nums; }
+
+  .mod:hover { border-color: var(--rule-2); background: var(--panel-2); }
+  .mod[aria-pressed="true"] { border-color: var(--accent); background: #0d1726; }
+  .mod[aria-pressed="true"] .nm { color: var(--bright); }
+  .mod[aria-pressed="true"] .code { color: var(--accent); }
+  .mod.lit { border-color: var(--accent-d); }
+  .mod.lit .nm { color: var(--bright); }
+
+  /* ---------- stage ---------- */
+
+  .stage {
+    display: grid;
+    grid-template-rows: auto 1fr auto;
+    min-width: 0;
+    min-height: 0;
+    background:
+      radial-gradient(120% 90% at 50% 20%, #0a1018 0%, var(--void) 70%);
+  }
+
+  .stage-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    padding: 12px 20px 4px;
+    gap: 16px;
+  }
+
+  .stage-head .t { font-size: 17px; color: var(--bright); letter-spacing: -0.01em; }
+  .stage-head .eyebrow {
+    font-size: 9px;
+    letter-spacing: 0.16em;
+    text-transform: uppercase;
+    color: var(--dim);
+    display: block;
+    margin-bottom: 4px;
+  }
+
+  .live {
+    font-size: 9px;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: var(--dim);
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    white-space: nowrap;
+  }
+
+  .live .dot {
+    width: 6px; height: 6px; border-radius: 50%;
+    background: var(--payload);
+    box-shadow: 0 0 8px var(--payload);
+  }
+
+  .canvas-wrap { min-height: 0; padding: 0 12px; }
+  svg.map { width: 100%; height: 100%; display: block; touch-action: none; }
+
+  .legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 18px;
+    padding: 10px 20px 12px;
+    margin: 0 12px;
+    border-top: 1px solid var(--rule);
+    font-size: 10px;
+    color: var(--dim);
+    letter-spacing: 0.06em;
+  }
+
+  .legend span { display: flex; align-items: center; gap: 7px; }
+  .legend i { display: block; width: 20px; height: 0; border-top: 1.5px solid currentColor; }
+  .legend .l-flow  { color: var(--accent); }
+  .legend .l-ret   { color: var(--mid); }
+  .legend .l-fail  { color: var(--fail); }
+  .legend .l-pay   { color: var(--payload); }
+  .legend .l-loop  { color: var(--warn); }
+  .legend .l-fail i, .legend .l-loop i { border-top-style: dashed; }
+  .legend .l-ret i { border-top-style: dotted; }
+  .legend .l-pay i { border: none; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+
+  /* ---------- panel ---------- */
+
+  .tabs { display: flex; border-bottom: 1px solid var(--rule); }
+
+  .tab {
+    flex: 1;
+    background: var(--panel-2);
+    border: none;
+    border-right: 1px solid var(--rule);
+    border-bottom: 1px solid transparent;
+    padding: 11px 8px;
+    font-size: 9.5px;
+    letter-spacing: 0.13em;
+    text-transform: uppercase;
+    color: var(--dim);
+    cursor: pointer;
+  }
+
+  .tab:last-child { border-right: none; }
+  .tab[aria-selected="true"] {
+    background: var(--panel);
+    color: var(--bright);
+    border-bottom-color: var(--accent);
+  }
+
+  .pane { padding: 16px 18px 28px; display: flex; flex-direction: column; gap: 14px; }
+  .pane[hidden] { display: none; }
+
+  .lbl {
+    font-size: 9px;
+    letter-spacing: 0.16em;
+    text-transform: uppercase;
+    color: var(--dim);
+  }
+
+  .pane h3 {
+    margin: 0;
+    font-size: 16px;
+    font-weight: 500;
+    color: var(--bright);
+    letter-spacing: -0.01em;
+    text-wrap: balance;
+  }
+
+  .pane p { margin: 0; font-size: 12.5px; color: var(--text); max-width: 62ch; }
+  .pane p.lede { color: var(--mid); }
+  .field { display: flex; flex-direction: column; gap: 6px; }
+
+  code, .chip {
+    font-family: var(--mono);
+    font-size: 11px;
+    background: var(--panel-2);
+    border: 1px solid var(--rule);
+    border-radius: 3px;
+    padding: 3px 7px;
+    color: var(--payload);
+    display: inline-block;
+  }
+
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .chip.muted { color: var(--mid); }
+
+  .src { display: flex; flex-direction: column; gap: 5px; }
+  .src a, .src span.f {
+    font-size: 11px;
+    color: var(--mid);
+    text-decoration: none;
+    border-bottom: 1px dotted var(--rule-2);
+    padding-bottom: 3px;
+    word-break: break-all;
+  }
+  .src a:hover { color: var(--accent); }
+  .src .ln { color: var(--dim); }
+
+  ol.steps { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 1px; }
+
+  ol.steps li {
+    display: grid;
+    grid-template-columns: 20px 1fr;
+    gap: 10px;
+    font-size: 11.5px;
+    color: var(--mid);
+    padding: 6px 8px;
+    border-left: 2px solid transparent;
+  }
+
+  ol.steps li .i { color: var(--dim); font-variant-numeric: tabular-nums; }
+  ol.steps li.on { color: var(--bright); background: #0d1726; border-left-color: var(--accent); }
+
+  .foot {
+    border-top: 1px solid var(--rule);
+    background: var(--panel);
+    padding: 8px 18px;
+    font-size: 10px;
+    letter-spacing: 0.08em;
+    color: var(--dim);
+    display: flex;
+    gap: 20px;
+    flex-wrap: wrap;
+  }
+
+  /* ---------- svg ---------- */
+
+  .grid line { stroke: #121822; stroke-width: 1; }
+  .bld { cursor: pointer; }
+  .bld .top { fill: var(--face-t); stroke: var(--edge); stroke-width: 1; }
+  .bld .lf  { fill: var(--face-l); stroke: var(--edge); stroke-width: 1; }
+  .bld .rf  { fill: var(--face-r); stroke: var(--edge); stroke-width: 1; }
+  .bld .tex { stroke: #202a37; stroke-width: 0.75; fill: none; }
+  .bld .code {
+    fill: var(--dim);
+    font-size: 9px;
+    font-family: var(--mono);
+    letter-spacing: 0.1em;
+    text-anchor: middle;
+    pointer-events: none;
+  }
+
+  /* Off-flow buildings stay present as silhouettes; dimming pure opacity on an
+     already-dark fill against a near-black ground makes them vanish instead. */
+  .bld.dim .top { fill: #12161d; stroke: #202834; }
+  .bld.dim .lf  { fill: #0c0f14; stroke: #1c2530; }
+  .bld.dim .rf  { fill: #0e1218; stroke: #1c2530; }
+  .bld.dim .tex { stroke: #171d26; }
+  .bld.dim .code { fill: #3a4552; }
+  .bld.lit .top { fill: #1d2a3d; stroke: #3c5c8f; }
+  .bld.lit .lf  { fill: #121b28; stroke: #33507c; }
+  .bld.lit .rf  { fill: #172333; stroke: #33507c; }
+  .bld.lit .tex { stroke: #2c4468; }
+  .bld.lit .code { fill: var(--payload); }
+  .bld.sel .top { fill: #24354d; stroke: var(--accent); }
+  .bld.sel .lf, .bld.sel .rf { stroke: var(--accent); }
+  .bld.sel .code { fill: var(--bright); }
+  .bld:hover .code { fill: var(--bright); }
+
+  .edge { fill: none; stroke-linecap: round; stroke-linejoin: round; }
+  .edge.base { stroke: #18202b; stroke-width: 1.25; }
+  .edge.flow { stroke: var(--accent); stroke-width: 1.6; }
+  .edge.ret  { stroke: #43566f; stroke-width: 1.2; stroke-dasharray: 1 4; }
+  .edge.fail { stroke: var(--fail); stroke-width: 1.4; stroke-dasharray: 5 4; }
+  .edge.loop { stroke: var(--warn); stroke-width: 1.4; stroke-dasharray: 5 4; }
+  .arrow.flow { fill: var(--accent); }
+  .arrow.ret  { fill: #43566f; }
+  .arrow.fail { fill: var(--fail); }
+  .arrow.loop { fill: var(--warn); }
+
+  .marching { stroke-dasharray: 6 8; animation: march 1.4s linear infinite; }
+  @keyframes march { to { stroke-dashoffset: -14; } }
+
+  .runner { fill: var(--payload); }
+  .runner-halo { fill: var(--payload); opacity: 0.16; }
+
+  .hint {
+    fill: var(--bright);
+    font-size: 10px;
+    font-family: var(--mono);
+    letter-spacing: 0.04em;
+    pointer-events: none;
+  }
+  .hint-bg { fill: #0d141d; stroke: var(--rule-2); }
+
+  @media (prefers-reduced-motion: reduce) {
+    .marching { animation: none; }
+  }
+
+  @media (max-width: 1000px) {
+    .body { grid-template-columns: 1fr; }
+    .rail, .panel { border: none; border-top: 1px solid var(--rule); }
+    .canvas-wrap { height: 58vh; }
+  }
+</style>
+
+<div class="shell">
+  <header class="strip">
+    <div class="cell repo">
+      <span class="k">Repository</span>
+      <span class="v">brightyorcerf/rateguard</span>
+      <span class="k">main · 1e2107f · v2.0.0</span>
+    </div>
+    <div class="cell"><span class="k">Runtime flows</span><span class="v">6</span></div>
+    <div class="cell"><span class="k">Modules</span><span class="v" id="stat-mods">13</span></div>
+    <div class="cell"><span class="k">Payload lanes</span><span class="v" id="stat-lanes">7 live</span></div>
+    <div class="cell"><span class="k">Selected view</span><span class="v" id="stat-view">redis</span></div>
+    <div class="controls">
+      <label for="flow">Flow</label>
+      <select id="flow"></select>
+      <button class="btn" id="pause" aria-pressed="false">Pause flow</button>
+      <button class="btn" id="step">Trace one step</button>
+      <button class="btn" id="reset">Reset view</button>
+    </div>
+  </header>
+
+  <div class="body">
+    <nav class="rail" id="rail" aria-label="Modules"></nav>
+
+    <main class="stage">
+      <div class="stage-head">
+        <div>
+          <span class="eyebrow">Runtime topology</span>
+          <span class="t" id="stage-title">Distributed, over Redis</span>
+        </div>
+        <span class="live"><span class="dot"></span><span id="live-label">Payloads in motion</span></span>
+      </div>
+      <div class="canvas-wrap">
+        <svg class="map" id="map" viewBox="-205 -95 590 400" preserveAspectRatio="xMidYMid meet" role="img"
+             aria-label="Isometric map of the RateGuard runtime: thirteen modules on a grid, connected by the active request path."></svg>
+      </div>
+      <div class="legend">
+        <span class="l-flow"><i></i>control flow</span>
+        <span class="l-ret"><i></i>return value</span>
+        <span class="l-fail"><i></i>failed call</span>
+        <span class="l-loop"><i></i>background loop</span>
+        <span class="l-pay"><i></i>payload in flight</span>
+      </div>
+    </main>
+
+    <aside class="panel">
+      <div class="tabs" role="tablist">
+        <button class="tab" role="tab" id="tab-what" aria-selected="true" aria-controls="pane-what">What it does</button>
+        <button class="tab" role="tab" id="tab-how" aria-selected="false" aria-controls="pane-how">How it's built</button>
+      </div>
+      <div class="pane" id="pane-what" role="tabpanel" aria-labelledby="tab-what"></div>
+      <div class="pane" id="pane-how" role="tabpanel" aria-labelledby="tab-how" hidden></div>
+    </aside>
+  </div>
+
+  <footer class="foot">
+    <span>select a module · trace one step · pause the flow · reset the view</span>
+    <span id="foot-note">every panel cites the file and line it came from</span>
+  </footer>
+</div>
+
+<script>
+(() => {
+  "use strict";
+
+  const TW = 44, TH = 22;
+  const iso = (gx, gy, z = 0) => [(gx - gy) * TW, (gx + gy) * TH - z];
+  const NS = "http://www.w3.org/2000/svg";
+  const el = (n, a = {}) => {
+    const e = document.createElementNS(NS, n);
+    for (const k in a) e.setAttribute(k, a[k]);
+    return e;
+  };
+
+  /* ------------------------------------------------------------------ *
+   * Modules. Every entry is a real file in the repo; `lines` are the
+   * functions worth opening when someone asks "show me".
+   * ------------------------------------------------------------------ */
+
+  const MODULES = [
+    {
+      id: "VL", name: "Validation", group: "Entry and control",
+      gx: -0.9, gy: 0.1, w: 0.9, d: 0.9, h: 26, form: "cube",
+      file: "src/internal/validate.js",
+      lines: ["assertNumber :17", "assertStore :56", "withTimeout :75"],
+      what: "Checks every argument before anything runs. A bad limit, a negative number, a store missing checkLimit: all of it throws when you wire the app up, not on the first request in production.",
+      how: "assertNumber / assertFunction / assertStore throw with the offending value in the message. withTimeout races any promise against a deadline, which is what keeps a hung Redis from hanging a request."
+    },
+    {
+      id: "MW", name: "Middleware", group: "Entry and control",
+      gx: 1.7, gy: 0.1, w: 1.7, d: 1.3, h: 62, form: "tiers",
+      file: "src/middleware/rateLimiter.js",
+      lines: ["createRateLimiter :113", "handler :150", "applyHeaders :68"],
+      what: "The only piece your app touches. It resolves who is calling, asks the store for a verdict, writes the headers, and either calls next() or returns 429.",
+      how: "createRateLimiter builds a fixed config at wire-up and rejects a cost above capacity outright (:122). The request handler wraps everything in one try/catch, so a throwing user callback becomes a clean 500 instead of a hung request."
+    },
+    {
+      id: "ID", name: "Identity", group: "Entry and control",
+      gx: 0.0, gy: 1.7, w: 1.1, d: 1.1, h: 40, form: "floors",
+      file: "src/internal/identity.js",
+      lines: ["normalizeIdentifier :37", "scopeFor :75", "normalizeScope :86"],
+      what: "Turns whatever identifies a caller into one bounded, log-safe, key-safe string. This is the only attacker-controlled input in the whole system, and it lands in a Redis key, a Map key, and a log line.",
+      how: "IPv4-mapped IPv6 folds onto its IPv4 form so one client cannot hold two buckets. Control characters are stripped. Anything over 128 characters is hashed rather than truncated, because a truncated prefix is a collision oracle for targeted lockout."
+    },
+    {
+      id: "TB", name: "Token bucket", group: "The decision",
+      gx: 3.1, gy: 1.5, w: 1.1, d: 1.1, h: 74, form: "ribs",
+      file: "src/algorithms/tokenBucket.js",
+      lines: ["refill :62", "consume :78", "reconfigure :43"],
+      what: "The arithmetic, and nothing else. Tokens accrue at refillRate per second and cap at capacity, which is what lets you allow a burst without raising the sustained rate.",
+      how: "No timers anywhere. A bucket is a token count plus the timestamp it was last touched, advanced lazily on read. refill() clamps negative elapsed time so a clock moving backwards mints nothing, and reconfigure() preserves the consumed fraction across a config change."
+    },
+    {
+      id: "MS", name: "MemoryStore", group: "The decision",
+      gx: 1.4, gy: 3.2, w: 1.9, d: 1.5, h: 30, form: "floors",
+      file: "src/storage/memoryStore.js",
+      lines: ["checkLimit :105", "getBucket :67", "evictIfNeeded :91", "sweep :209"],
+      what: "A Map of live buckets in one process. Exactly correct on a single node, and three times too loose across three of them, which makes the store you pick a correctness decision rather than a performance one.",
+      how: "Map insertion order doubles as LRU order, so eviction is one line. A 100,000 entry bound stops an attacker rotating identifiers from growing the map forever, and an unref'd ten-minute sweep drops idle buckets without ever keeping the process alive."
+    },
+    {
+      id: "RS", name: "RedisStore", group: "The decision",
+      gx: 4.5, gy: 0.5, w: 1.5, d: 1.5, h: 86, form: "floors",
+      file: "src/storage/redisStore.js",
+      lines: ["checkLimit :457", "ensureReady :417", "runScript :434", "ttlFor :226"],
+      what: "The same contract as MemoryStore, shared across the fleet. Everything difficult about this project lives in this file.",
+      how: "One EVALSHA per request, raced against a 250ms budget. The offline queue is disabled so a dead Redis cannot silently queue your traffic, ensureReady throws rather than waiting on a reconnecting socket, and connect attempts sit behind a cooldown."
+    },
+    {
+      id: "LS", name: "Lua script", group: "The decision",
+      gx: 5.8, gy: 1.6, w: 0.85, d: 0.85, h: 36, form: "ribs",
+      file: "src/storage/redisStore.js:54",
+      lines: ["TIME :64", "refill clamp :77", "lease-only on reject :95"],
+      what: "Read, refill, decide, write, as one indivisible step. Without it, two servers read the same token count and both spend it, so your limit quietly becomes the limit times your server count.",
+      how: "Redis is single-threaded for command execution, so the script is atomic for free. It reads the clock from the server rather than the caller, so a fleet with skewed clocks still agrees. Rejected requests refresh the TTL without rewriting state."
+    },
+    {
+      id: "RD", name: "Redis", group: "Shared state",
+      gx: 6.9, gy: 0.3, w: 1.5, d: 1.5, h: 106, form: "windows",
+      file: "src/storage/redisStore.js:217",
+      lines: ["getKey :217", "ttlFor :226", "LUA_TOKEN_BUCKET :54"],
+      what: "One hash per bucket, holding two fields: tokens and last_refill. Capacity and refill rate are deliberately not stored, they arrive as arguments on every call, so a config change needs no migration.",
+      how: "Keys are ratelimit:<scope>|<identifier>. The TTL is derived from the bucket's own refill time rather than fixed: expire too early and a throttled client is handed a full bucket, expire too late and dead clients pay rent."
+    },
+    {
+      id: "CL", name: "Redis Cluster", group: "Shared state",
+      gx: 8.6, gy: 1.6, w: 1.6, d: 1.6, h: 66, form: "cluster",
+      file: "src/storage/redisStore.js:344",
+      lines: ["buildClusterClient :344", "loadScript :375", "scanKeys :613", "deleteKeys :577"],
+      what: "Buckets spread across masters by key hash. Because checkLimit touches exactly one key, it is slot-safe for free and needs no changes at all.",
+      how: "Everything else needed work. SCRIPT LOAD does not propagate, so it fans out to every master. SCAN cursors are per-node, so stats and resets iterate masters and merge. Cross-slot DEL is illegal, so resets go key by key with bounded concurrency."
+    },
+    {
+      id: "DG", name: "Degraded path", group: "Shared state",
+      gx: 5.4, gy: 3.2, w: 1.0, d: 1.0, h: 38, form: "wedge",
+      file: "src/storage/redisStore.js:508",
+      lines: ["degrade :508", "logThrottled :760", "offlineError :402"],
+      what: "What happens when the store cannot answer. Fail open and traffic flows with no limit at all; fail closed and real users get 429s. There is no right answer for every service, so it is a decision rather than a default.",
+      how: "Both outcomes increment their own counter, degradedAllowed or degradedDenied, and every response carries degraded: true. Repeated errors log once per five seconds, because the first version emitted a line per request and turned a blip into a log flood."
+    },
+    {
+      id: "HD", name: "Response", group: "What comes out",
+      gx: 3.5, gy: 3.8, w: 1.5, d: 1.1, h: 46, form: "floors",
+      file: "src/middleware/rateLimiter.js:68",
+      lines: ["applyHeaders :68", "429 body :196"],
+      what: "RateLimit-* and X-RateLimit-* on every response, Retry-After only on rejections, and never a number the limiter cannot honour.",
+      how: "When waiting cannot help, because the limiter never refills or the request costs more than the bucket can hold, the reset headers are omitted and the JSON body carries null. Retry-After is floored at one second, since a client honouring Retry-After: 0 retries in a hot loop."
+    },
+    {
+      id: "MX", name: "Metrics", group: "What comes out",
+      gx: 1.9, gy: 4.9, w: 1.0, d: 1.0, h: 28, form: "ribs",
+      file: "src/middleware/rateLimiter.js:147",
+      lines: ["limiter counters :147", "store counters :201", "memory counters :45"],
+      what: "Counters you can alert on. The one that matters is degradedAllowed: a rate limiter that silently stops limiting is worse than one that is obviously broken, because you find out from the bill.",
+      how: "Three counter sets, deliberately separate: per-limiter (allowed, denied, skipped, unidentified, errors, degraded), per-Redis-store (including connects and scriptReloads), and per-memory-store (evicted, swept)."
+    },
+    {
+      id: "AD", name: "Admin and demos", group: "Operations",
+      gx: 5.0, gy: 4.9, w: 1.3, d: 1.1, h: 52, form: "tiers",
+      file: "src/demo/shared.js",
+      lines: ["createAdminAuth :37", "secretsMatch :19", "installShutdownHandlers :103"],
+      what: "Two runnable servers plus the admin surface. The admin routes of a rate limiter are part of the rate limiter: an unauthenticated reset is a complete bypass, and an unauthenticated stats call enumerates your clients.",
+      how: "No token configured means the routes never mount at all. Bearer tokens are compared with timingSafeEqual over SHA-256 digests, so neither length nor the position of the first mismatch leaks. Both demos drain on SIGTERM, not just SIGINT."
+    }
+  ];
+
+  const BY_ID = Object.fromEntries(MODULES.map((m) => [m.id, m]));
+  const GROUPS = [...new Set(MODULES.map((m) => m.group))];
+
+  /* ------------------------------------------------------------------ *
+   * Flows. Each step is one real call, in the order the code makes it.
+   * ------------------------------------------------------------------ */
+
+  const FLOWS = [
+    {
+      id: "memory", name: "Single node, in memory", lanes: "5 live",
+      what: "A request on one process. Wire-up checks, identity, one Map lookup, one subtraction. No network anywhere on this path.",
+      how: "The default store is a module-level singleton, so ten limiters cost one cleanup timer instead of ten (rateLimiter.js:24). checkLimit is async even though nothing awaits, so swapping in Redis later changes no calling code.",
+      payload: "{ scope, capacity, refillRate, tokens } → LimitResult",
+      src: ["src/middleware/rateLimiter.js", "src/storage/memoryStore.js", "src/algorithms/tokenBucket.js"],
+      steps: [
+        ["VL", "MW", "flow", "config asserted at wire-up"],
+        ["MW", "ID", "flow", "req.ip or your identifier()"],
+        ["ID", "MS", "flow", "scope|identifier"],
+        ["MS", "TB", "flow", "getBucket, then consume(cost)"],
+        ["TB", "MS", "ret", "allowed, remaining, retryAfterMs"],
+        ["MS", "HD", "flow", "LimitResult"],
+        ["MS", "MX", "ret", "allowed / denied counters"]
+      ]
+    },
+    {
+      id: "redis", name: "Distributed, over Redis", lanes: "7 live",
+      what: "The same request with the fleet sharing one bucket. Identity resolves locally, then the entire read-refill-decide-write cycle happens inside Redis as a single atomic step.",
+      how: "One round trip, about 0.38ms of added p50 on loopback. The script is registered once with SCRIPT LOAD and called by SHA; a Redis restart answers NOSCRIPT, which triggers exactly one reload and one retry (redisStore.js:434).",
+      payload: "EVALSHA sha 1 key capacity rate cost ttl → { allowed, remaining, retry, reset }",
+      src: ["src/storage/redisStore.js:457", "src/storage/redisStore.js:54", "src/middleware/rateLimiter.js:174"],
+      steps: [
+        ["VL", "MW", "flow", "config asserted at wire-up"],
+        ["MW", "ID", "flow", "req.ip or your identifier()"],
+        ["ID", "RS", "flow", "checkLimit(identifier, opts)"],
+        ["RS", "LS", "flow", "EVALSHA, raced against 250ms"],
+        ["LS", "RD", "flow", "TIME, HMGET, HSET, EXPIRE"],
+        ["RD", "RS", "ret", "[allowed, remaining, retry, reset]"],
+        ["RS", "HD", "flow", "LimitResult"],
+        ["RS", "MX", "ret", "allowed / denied counters"]
+      ]
+    },
+    {
+      id: "degraded", name: "Redis unavailable", lanes: "4 live",
+      what: "The failure mode that matters, because a limiter sits in front of every request. The call fails fast instead of queueing, and then failOpen decides whether traffic keeps flowing or the door shuts.",
+      how: "Three mechanisms make this bounded: the offline queue is disabled so commands fail instead of piling up, every call is raced against commandTimeoutMs, and reconnects sit behind a cooldown so a dead Redis costs one attempt per second rather than one per request.",
+      payload: "ERR_REDIS_OFFLINE or ERR_TIMEOUT → LimitResult { degraded: true }",
+      src: ["src/storage/redisStore.js:508", "src/internal/validate.js:75", "src/storage/redisStore.js:417"],
+      steps: [
+        ["MW", "ID", "flow", "req.ip or your identifier()"],
+        ["ID", "RS", "flow", "checkLimit(identifier, opts)"],
+        ["RS", "RD", "fail", "connect refused, or 250ms elapsed"],
+        ["RS", "DG", "flow", "degrade(err, capacity)"],
+        ["DG", "HD", "flow", "allow, or 429 with Retry-After: 1"],
+        ["DG", "MX", "ret", "degradedAllowed / degradedDenied"]
+      ]
+    },
+    {
+      id: "cluster", name: "Sharded across masters", lanes: "5 live",
+      what: "Buckets distributed across masters by key hash. One key per check means the cluster client routes it to the right shard with no extra work, and one master going down degrades only the slots it owns.",
+      how: "The cost lands on everything that is not a single-key call. SCRIPT LOAD fans out to every master at connect, SCAN runs per-node and the results are concatenated, and a cross-slot DEL would fail outright so resets are issued key by key with a concurrency of fifty.",
+      payload: "EVALSHA routed by CRC16(key) mod 16384",
+      src: ["src/storage/redisStore.js:344", "src/storage/redisStore.js:375", "src/storage/redisStore.js:613"],
+      steps: [
+        ["MW", "ID", "flow", "req.ip or your identifier()"],
+        ["ID", "RS", "flow", "checkLimit(identifier, opts)"],
+        ["RS", "CL", "flow", "routed to the owning master"],
+        ["CL", "RS", "ret", "[allowed, remaining, retry, reset]"],
+        ["RS", "HD", "flow", "LimitResult"]
+      ]
+    },
+    {
+      id: "reclaim", name: "Expiry and eviction", lanes: "3 live",
+      what: "Nobody deletes a bucket explicitly. Redis buckets expire on a TTL derived from their own refill time; memory buckets are swept when idle and evicted when the map hits its bound.",
+      how: "The Lua script refreshes the TTL even on a rejection, or a sustained attacker would expire their own bucket mid-attack and be handed a full one. On the memory side, eviction grants the evicted client fresh quota, which is a real fidelity loss traded for a hard memory ceiling.",
+      payload: "EXPIRE key ttl · Map.delete(oldest)",
+      src: ["src/storage/redisStore.js:226", "src/storage/redisStore.js:95", "src/storage/memoryStore.js:91"],
+      steps: [
+        ["LS", "RD", "loop", "EXPIRE on every call, even rejections"],
+        ["MS", "MX", "loop", "swept + evicted counters"],
+        ["MS", "TB", "loop", "sweep drops buckets idle over an hour"]
+      ]
+    },
+    {
+      id: "admin", name: "Admin and reset", lanes: "4 live",
+      what: "Clearing a client's limit and counting buckets. Both are dangerous enough that the routes refuse to mount without a token, since reset is a bypass and stats enumerates whoever you used as an identifier.",
+      how: "SCAN rather than KEYS, because KEYS is O(N) and blocks the single-threaded server for the entire scan. Deletes go in batches of 500 on a single node, because one DEL with a million arguments blocks it just as badly.",
+      payload: "SCAN ratelimit:*|<id> → DEL, or per-scope counts with hashed identifiers",
+      src: ["src/demo/shared.js:37", "src/storage/redisStore.js:544", "src/storage/redisStore.js:646"],
+      steps: [
+        ["AD", "RS", "flow", "bearer token, compared in constant time"],
+        ["RS", "RD", "flow", "SCAN + DEL, or per-scope counts"],
+        ["RD", "RS", "ret", "keys removed"],
+        ["AD", "MS", "flow", "same contract, in-process"]
+      ]
+    }
+  ];
+
+  /* ------------------------------------------------------------------ *
+   * Geometry
+   * ------------------------------------------------------------------ */
+
+  const svg = document.getElementById("map");
+  const layers = {};
+  for (const n of ["grid", "edges", "blds", "fx", "hint"]) {
+    layers[n] = el("g", { class: n });
+    svg.appendChild(layers[n]);
+  }
+
+  function drawGrid() {
+    const g = layers.grid;
+    const lo = -2.2, hi = 10.2;
+    for (let i = Math.ceil(lo); i <= hi; i++) {
+      const a = iso(i, lo), b = iso(i, hi);
+      const c = iso(lo, i), d = iso(hi, i);
+      g.appendChild(el("line", { x1: a[0], y1: a[1], x2: b[0], y2: b[1] }));
+      g.appendChild(el("line", { x1: c[0], y1: c[1], x2: d[0], y2: d[1] }));
+    }
+  }
+
+  // A box: top face, the two faces that face the viewer, plus surface texture.
+  function box(g, cx, cy, w, d, h, form, zBase = 0) {
+    const A = iso(cx - w / 2, cy - d / 2, zBase);
+    const B = iso(cx + w / 2, cy - d / 2, zBase);
+    const C = iso(cx + w / 2, cy + d / 2, zBase);
+    const D = iso(cx - w / 2, cy + d / 2, zBase);
+    const up = (p) => [p[0], p[1] - h];
+    const [A2, B2, C2, D2] = [A, B, C, D].map(up);
+    const poly = (pts) => pts.map((p) => p.join(",")).join(" ");
+
+    g.appendChild(el("polygon", { class: "lf", points: poly([D, C, C2, D2]) }));
+    g.appendChild(el("polygon", { class: "rf", points: poly([C, B, B2, C2]) }));
+    g.appendChild(el("polygon", { class: "top", points: poly([A2, B2, C2, D2]) }));
+
+    const lerp = (p, q, t) => [p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t];
+    const line = (p, q) => g.appendChild(el("line", { class: "tex", x1: p[0], y1: p[1], x2: q[0], y2: q[1] }));
+
+    if (form === "floors" || form === "windows") {
+      const n = Math.max(2, Math.round(h / (form === "windows" ? 11 : 8)));
+      for (let i = 1; i < n; i++) {
+        const off = (h * i) / n;
+        line([D[0], D[1] - off], [C[0], C[1] - off]);
+        line([C[0], C[1] - off], [B[0], B[1] - off]);
+      }
+    }
+    if (form === "ribs" || form === "windows") {
+      const n = 4;
+      for (let i = 1; i < n; i++) {
+        const p = lerp(D, C, i / n), q = lerp(C, B, i / n);
+        line(p, [p[0], p[1] - h]);
+        line(q, [q[0], q[1] - h]);
+      }
+    }
+    return C2; // front-top corner, handy for anchoring
+  }
+
+  function building(m) {
+    const g = el("g", { class: "bld", "data-id": m.id, tabindex: "0", role: "button" });
+    g.setAttribute("aria-label", m.name + ", " + m.file);
+
+    if (m.form === "tiers") {
+      box(g, m.gx, m.gy, m.w, m.d, m.h * 0.6, "floors", 0);
+      box(g, m.gx, m.gy, m.w * 0.66, m.d * 0.66, m.h * 0.4, "floors", m.h * 0.6);
+    } else if (m.form === "cluster") {
+      // three masters, drawn back to front
+      const offs = [[-0.55, -0.35, 0.82], [0.1, 0.1, 1.0], [0.62, 0.5, 0.74]];
+      for (const [ox, oy, s] of offs) {
+        box(g, m.gx + ox, m.gy + oy, 0.62, 0.62, m.h * s, "floors", 0);
+      }
+    } else if (m.form === "wedge") {
+      box(g, m.gx, m.gy, m.w, m.d, m.h, "ribs", 0);
+    } else {
+      box(g, m.gx, m.gy, m.w, m.d, m.h, m.form, 0);
+    }
+
+    const top = iso(m.gx, m.gy, m.h + (m.form === "cluster" ? 6 : 0));
+    const t = el("text", { class: "code", x: top[0], y: top[1] + 3.5 });
+    t.textContent = m.id;
+    g.appendChild(t);
+    return g;
+  }
+
+  function drawBuildings() {
+    const order = [...MODULES].sort((a, b) => a.gx + a.gy - (b.gx + b.gy));
+    for (const m of order) layers.blds.appendChild(building(m));
+  }
+
+  // Edges follow the grid: out along gx, then along gy, like streets.
+  function edgePath(a, b) {
+    const p0 = iso(a.gx, a.gy);
+    const p1 = iso(b.gx, a.gy);
+    const p2 = iso(b.gx, b.gy);
+    const same = Math.abs(a.gy - b.gy) < 0.01 || Math.abs(a.gx - b.gx) < 0.01;
+    return same
+      ? `M ${p0[0]} ${p0[1]} L ${p2[0]} ${p2[1]}`
+      : `M ${p0[0]} ${p0[1]} L ${p1[0]} ${p1[1]} L ${p2[0]} ${p2[1]}`;
+  }
+
+  function arrowAt(path, kind) {
+    const len = path.getTotalLength();
+    if (!len) return null;
+    const tip = path.getPointAtLength(Math.max(0, len - 14));
+    const back = path.getPointAtLength(Math.max(0, len - 24));
+    const ang = Math.atan2(tip.y - back.y, tip.x - back.x) * (180 / Math.PI);
+    const a = el("polygon", { class: "arrow " + kind, points: "0,0 -7,3.2 -7,-3.2" });
+    a.setAttribute("transform", `translate(${tip.x},${tip.y}) rotate(${ang})`);
+    return a;
+  }
+
+  /* ------------------------------------------------------------------ *
+   * State
+   * ------------------------------------------------------------------ */
+
+  const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  let flow = FLOWS.find((f) => f.id === "redis");
+  let selected = null;
+  let paused = reduced;
+  let stepOnce = false;
+  let segIndex = 0;
+  let segT = 0;
+  let stepPaths = [];
+
+  const $ = (id) => document.getElementById(id);
+
+  function renderEdges() {
+    layers.edges.textContent = "";
+    layers.fx.textContent = "";
+    stepPaths = [];
+
+    // every connection in the repo, faint, so the city always reads as a whole
+    const all = new Set();
+    for (const f of FLOWS) for (const s of f.steps) all.add(s[0] + ">" + s[1]);
+    for (const key of all) {
+      const [from, to] = key.split(">");
+      const p = el("path", { class: "edge base", d: edgePath(BY_ID[from], BY_ID[to]) });
+      layers.edges.appendChild(p);
+    }
+
+    flow.steps.forEach((s, i) => {
+      const [from, to, kind] = s;
+      const cls = "edge " + kind + (kind === "flow" && !paused ? " marching" : "");
+      const p = el("path", { class: cls, d: edgePath(BY_ID[from], BY_ID[to]) });
+      layers.edges.appendChild(p);
+      const arrow = arrowAt(p, kind);
+      if (arrow) layers.edges.appendChild(arrow);
+      stepPaths.push(p);
+      p.dataset.index = String(i);
+    });
+
+    const halo = el("circle", { class: "runner-halo", r: 7, cx: -9999, cy: -9999 });
+    const dot = el("circle", { class: "runner", r: 3, cx: -9999, cy: -9999 });
+    layers.fx.appendChild(halo);
+    layers.fx.appendChild(dot);
+    layers.fx.runner = { halo, dot };
+  }
+
+  function litSet() {
+    const s = new Set();
+    for (const [a, b] of flow.steps) { s.add(a); s.add(b); }
+    return s;
+  }
+
+  function renderHighlight() {
+    const lit = litSet();
+    for (const g of layers.blds.children) {
+      const id = g.dataset.id;
+      g.classList.toggle("lit", lit.has(id));
+      g.classList.toggle("dim", !lit.has(id) && selected !== id);
+      g.classList.toggle("sel", selected === id);
+    }
+    for (const b of document.querySelectorAll(".mod")) {
+      b.classList.toggle("lit", lit.has(b.dataset.id));
+      b.setAttribute("aria-pressed", String(selected === b.dataset.id));
+    }
+  }
+
+  function renderRail() {
+    const rail = $("rail");
+    rail.textContent = "";
+    const h = document.createElement("h2");
+    h.textContent = "The system";
+    rail.appendChild(h);
+
+    for (const grp of GROUPS) {
+      const gh = document.createElement("div");
+      gh.className = "group";
+      gh.textContent = grp;
+      rail.appendChild(gh);
+
+      for (const m of MODULES.filter((x) => x.group === grp)) {
+        const b = document.createElement("button");
+        b.className = "mod";
+        b.dataset.id = m.id;
+        b.setAttribute("aria-pressed", "false");
+        b.innerHTML =
+          `<span class="code">${m.id}</span><span class="nm"></span><span class="n">${m.lines.length}</span>`;
+        b.querySelector(".nm").textContent = m.name;
+        b.addEventListener("click", () => select(m.id === selected ? null : m.id));
+        rail.appendChild(b);
+      }
+    }
+  }
+
+  /* ---------- panel ---------- */
+
+  const paneWhat = $("pane-what");
+  const paneHow = $("pane-how");
+
+  const node = (tag, cls, text) => {
+    const n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text !== undefined) n.textContent = text;
+    return n;
+  };
+
+  function field(label, child) {
+    const f = node("div", "field");
+    f.appendChild(node("span", "lbl", label));
+    f.appendChild(child);
+    return f;
+  }
+
+  function sourceList(files) {
+    const s = node("div", "src");
+    for (const f of files) {
+      const a = node("span", "f");
+      const [path, line] = f.split(":");
+      a.textContent = path;
+      if (line) {
+        const ln = node("span", "ln", "  :" + line);
+        a.appendChild(ln);
+      }
+      s.appendChild(a);
+    }
+    return s;
+  }
+
+  function renderPanel() {
+    paneWhat.textContent = "";
+    paneHow.textContent = "";
+
+    if (selected) {
+      const m = BY_ID[selected];
+      paneWhat.appendChild(node("span", "lbl", "Selected module"));
+      paneWhat.appendChild(node("h3", null, m.name));
+      paneWhat.appendChild(node("p", "lede", m.group));
+      paneWhat.appendChild(node("p", null, m.what));
+      paneWhat.appendChild(field("Source", sourceList([m.file])));
+
+      paneHow.appendChild(node("span", "lbl", "Implementation"));
+      paneHow.appendChild(node("h3", null, m.name));
+      paneHow.appendChild(node("p", null, m.how));
+      const chips = node("div", "chips");
+      for (const l of m.lines) chips.appendChild(node("span", "chip", l));
+      paneHow.appendChild(field("Worth opening", chips));
+      paneHow.appendChild(field("File", sourceList([m.file])));
+      return;
+    }
+
+    paneWhat.appendChild(node("span", "lbl", "Selected flow"));
+    paneWhat.appendChild(node("h3", null, flow.name));
+    // consecutive repeats collapse, so a fan-out reads as one chain rather than "RS → RS"
+    const chain = [];
+    for (const [a, b] of flow.steps) {
+      if (chain[chain.length - 1] !== a) chain.push(a);
+      if (chain[chain.length - 1] !== b) chain.push(b);
+    }
+    paneWhat.appendChild(node("p", "lede", chain.join(" → ")));
+    paneWhat.appendChild(node("p", null, flow.what));
+
+    const ol = node("ol", "steps");
+    flow.steps.forEach((s, i) => {
+      const li = node("li");
+      li.appendChild(node("span", "i", String(i + 1).padStart(2, "0")));
+      li.appendChild(node("span", null, `${BY_ID[s[0]].name} → ${BY_ID[s[1]].name}: ${s[3]}`));
+      li.dataset.index = String(i);
+      ol.appendChild(li);
+    });
+    paneWhat.appendChild(field("Path", ol));
+
+    paneHow.appendChild(node("span", "lbl", "Implementation"));
+    paneHow.appendChild(node("h3", null, flow.name));
+    paneHow.appendChild(node("p", null, flow.how));
+    paneHow.appendChild(field("Payload", node("code", null, flow.payload)));
+    paneHow.appendChild(field("Source", sourceList(flow.src)));
+  }
+
+  function markActiveStep() {
+    for (const li of paneWhat.querySelectorAll("ol.steps li")) {
+      li.classList.toggle("on", Number(li.dataset.index) === segIndex && !selected);
+    }
+  }
+
+  /* ---------- interaction ---------- */
+
+  function select(id) {
+    selected = id;
+    renderHighlight();
+    renderPanel();
+    markActiveStep();
+  }
+
+  function setFlow(id) {
+    flow = FLOWS.find((f) => f.id === id) || FLOWS[0];
+    segIndex = 0;
+    segT = 0;
+    $("stage-title").textContent = flow.name;
+    $("stat-view").textContent = flow.id;
+    $("stat-lanes").textContent = flow.lanes;
+    renderEdges();
+    renderHighlight();
+    renderPanel();
+    markActiveStep();
+  }
+
+  function setPaused(p) {
+    paused = p;
+    const b = $("pause");
+    b.setAttribute("aria-pressed", String(p));
+    b.textContent = p ? "Resume flow" : "Pause flow";
+    $("live-label").textContent = p ? "Flow paused" : "Payloads in motion";
+    for (const p2 of stepPaths) {
+      p2.classList.toggle("marching", !paused && p2.classList.contains("flow"));
+    }
+  }
+
+  svg.addEventListener("click", (e) => {
+    const g = e.target.closest(".bld");
+    select(g ? (g.dataset.id === selected ? null : g.dataset.id) : null);
+  });
+
+  svg.addEventListener("keydown", (e) => {
+    if (e.key !== "Enter" && e.key !== " ") return;
+    const g = e.target.closest(".bld");
+    if (!g) return;
+    e.preventDefault();
+    select(g.dataset.id === selected ? null : g.dataset.id);
+  });
+
+  // floating label on hover
+  const hint = el("g", { class: "hintg" });
+  layers.hint.appendChild(hint);
+  svg.addEventListener("mouseover", (e) => {
+    const g = e.target.closest(".bld");
+    hint.textContent = "";
+    if (!g) return;
+    const m = BY_ID[g.dataset.id];
+    const p = iso(m.gx, m.gy, m.h + 20);
+    const label = m.name;
+    const w = label.length * 6.1 + 14;
+    hint.appendChild(el("rect", { class: "hint-bg", x: p[0] - w / 2, y: p[1] - 13, width: w, height: 18, rx: 3 }));
+    const t = el("text", { class: "hint", x: p[0], y: p[1] - 0.5, "text-anchor": "middle" });
+    t.textContent = label;
+    hint.appendChild(t);
+  });
+  svg.addEventListener("mouseout", (e) => {
+    if (!e.relatedTarget || !e.relatedTarget.closest || !e.relatedTarget.closest(".bld")) hint.textContent = "";
+  });
+
+  $("flow").innerHTML = FLOWS.map((f) => `<option value="${f.id}">${f.name}</option>`).join("");
+  $("flow").value = "redis";
+  $("flow").addEventListener("change", (e) => setFlow(e.target.value));
+  $("pause").addEventListener("click", () => setPaused(!paused));
+  $("step").addEventListener("click", () => {
+    stepOnce = true;
+    setPaused(false);
+  });
+  $("reset").addEventListener("click", () => {
+    selected = null;
+    setFlow("redis");
+    $("flow").value = "redis";
+    setPaused(reduced);
+  });
+
+  for (const t of document.querySelectorAll(".tab")) {
+    t.addEventListener("click", () => {
+      for (const o of document.querySelectorAll(".tab")) o.setAttribute("aria-selected", String(o === t));
+      paneWhat.hidden = t.id !== "tab-what";
+      paneHow.hidden = t.id !== "tab-how";
+    });
+  }
+
+  /* ---------- the payload runner ---------- */
+
+  let last = 0;
+  function frame(ts) {
+    const dt = Math.min(48, ts - last || 16);
+    last = ts;
+
+    if (!paused && stepPaths.length) {
+      const path = stepPaths[segIndex % stepPaths.length];
+      const len = path.getTotalLength() || 1;
+      segT += (dt * 0.16) / len;
+
+      if (segT >= 1) {
+        segT = 0;
+        segIndex = (segIndex + 1) % stepPaths.length;
+        markActiveStep();
+        if (stepOnce) {
+          stepOnce = false;
+          setPaused(true);
+        }
+      }
+
+      const pt = path.getPointAtLength(len * segT);
+      const { halo, dot } = layers.fx.runner;
+      for (const c of [halo, dot]) {
+        c.setAttribute("cx", pt.x);
+        c.setAttribute("cy", pt.y);
+      }
+    }
+    requestAnimationFrame(frame);
+  }
+
+  drawGrid();
+  drawBuildings();
+  renderRail();
+  setFlow("redis");
+  setPaused(reduced);
+  markActiveStep();
+  requestAnimationFrame(frame);
+})();
+</script>

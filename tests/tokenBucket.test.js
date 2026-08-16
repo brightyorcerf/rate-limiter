@@ -147,7 +147,10 @@ test('frequent refills do not drift from a single long refill', () => {
 });
 
 test('reconfigure preserves the consumed fraction', () => {
-  const bucket = new TokenBucket(100, 1);
+  // Frozen clock: on the real one, a single millisecond elapsing mid-test
+  // refills a fraction of a token and the exact assertion below fails.
+  const clock = fakeClock();
+  const bucket = new TokenBucket(100, 1, { now: clock.now });
   bucket.consume(80); // 20% left
 
   bucket.reconfigure(10, 0.5);
@@ -157,7 +160,8 @@ test('reconfigure preserves the consumed fraction', () => {
 });
 
 test('reconfigure on a grow does not strip existing allowance', () => {
-  const bucket = new TokenBucket(10, 1);
+  const clock = fakeClock();
+  const bucket = new TokenBucket(10, 1, { now: clock.now });
   bucket.consume(5);
 
   bucket.reconfigure(100, 1);

@@ -2,25 +2,13 @@
 
 Distributed rate limiting for Express, using a token bucket over Redis or memory.
 
----
+![Isometric map of the RateGuard runtime: thirteen modules as buildings, tracing a distributed request over Redis from validation through the middleware, identity, the Redis store, the Lua script, Redis itself, and back out through the response and metrics.](docs/system-map.svg)
 
-## Tech Stack
-
-### Node.js + Express
-Rate limiting is I/O bound, not CPU bound. Node's event loop handles concurrent requests well, and Express middleware makes integration a one-liner. Rust or Go would have been overkill.
-
-### Redis
-- Atomic read-refill-consume via a Lua script (no double spending across servers)
-- Sub-millisecond operations, so the added latency stays small (measure it yourself: `npm run bench`)
-- TTLs derived from each bucket's refill time, so idle clients expire on their own
-
-Tried PostgreSQL first; the latency was noticeable even at moderate load.
+The blue path above is one request, distributed over Redis, traced module by module: [architecture.md](architecture.md) explains why it's built this way and what breaks at each scale. The same map, [interactive](https://claude.ai/code/artifact/f1c18832-437a-43e8-8a93-04842ac4cb8a): pick any of the six real flows (in memory, over Redis, Redis unavailable, sharded across masters, expiry and eviction, admin and reset), click a building for what it does and how, or step the payload through one call at a time. Source at [docs/system-map.html](docs/system-map.html).
 
 ---
 
 ## How It Works
-
-### The token bucket
 
 Every client holds a bucket of tokens. Tokens accrue continuously at `requestsPerMinute / 60` per second and are capped at `capacity`, which is what makes bursts possible. A request costs one token; no token, no request.
 
@@ -35,53 +23,7 @@ Every client holds a bucket of tokens. Tokens accrue continuously at `requestsPe
 
 Nothing runs on a timer: the bucket is a token count plus the timestamp it was last touched, so its current state is always derivable on read.
 
-### Why the Lua script
-
-This is the naive version, and it is wrong:
-
-```javascript
-tokens = redis.get('tokens')
-if (tokens > 0) redis.set('tokens', tokens - 1)
-```
-
-Between the `get` and the `set`, another server reads the same count and spends the same token. Both requests are allowed; the limit is not.
-
-The whole cycle therefore runs inside one Lua script, which Redis executes atomically:
-
-```lua
-local t   = redis.call('TIME')                 -- one clock for every server
-local now = (tonumber(t[1]) * 1000) + math.floor(tonumber(t[2]) / 1000)
-
-local state  = redis.call('HMGET', key, 'tokens', 'last_refill')
-local tokens = tonumber(state[1]) or capacity
-
-local elapsed = now - (tonumber(state[2]) or now)
-if elapsed < 0 then elapsed = 0 end            -- a backwards clock mints nothing
-tokens = math.min(capacity, tokens + (elapsed / 1000) * rate)
-
-if requested <= capacity and tokens >= requested then
-  redis.call('HSET', key, 'tokens', tokens - requested, 'last_refill', now)
-  return { 1, ... }                            -- allowed
-end
-return { 0, ... }                              -- rejected
-```
-
-Two details matter as much as the atomicity:
-
-- **Time comes from Redis, not from the caller.** Passing the application server's `Date.now()` into the script means a fleet with skewed clocks writes timestamps from the future, and every other node then computes negative elapsed time and *removes* tokens.
-- **A rejected request writes no state.** The token count is a pure function of `last_refill`, so there is nothing to update; only the TTL is refreshed. Under a flood, rejections cost one write instead of two.
-
-The script is registered once with `SCRIPT LOAD` and invoked by SHA (`EVALSHA`), with an automatic reload if Redis restarts and forgets it.
-
-### Buckets are namespaced by scope
-
-A client is not one bucket, it is one bucket *per limiter*:
-
-```
-ratelimit:<scope>|<identifier>
-```
-
-Without the scope, every limiter sharing a store shares a bucket, and then a 5 req/min endpoint and a 120 req/min endpoint fight over the same token count: exhausting the strict one locks you out of the relaxed one, and whichever request arrived last decides the capacity. `scope` defaults to a hash of the limiter's own limits, which is stable across processes (so distributed limiting still works) and distinct per configuration.
+On Redis, the whole read-refill-consume cycle runs inside one Lua script, so concurrent servers cannot double-spend a token, and the script reads the clock from Redis rather than from the caller. Buckets are keyed `ratelimit:<scope>|<identifier>`, one bucket per limiter rather than one per client, with a TTL derived from each bucket's refill time. [The reasoning behind each of those](architecture.md#4-atomicity-or-why-the-obvious-code-is-wrong).
 
 ### Architecture
 
@@ -116,14 +58,9 @@ const store = new RedisStore({
 });
 ```
 
-`checkLimit` itself is slot-safe for free: every call touches exactly one key, so the cluster client routes it to the right shard with no extra work. Everything else on a cluster touches every shard and had to be built explicitly, because none of it is a native cluster-wide operation:
+`checkLimit` is slot-safe for free: every call touches exactly one key, so the cluster client routes it to the right shard with no extra work. Script loading, `getStats()`, `resetAll()` and multi-key `DEL` all had to be built to fan out across masters, and a single master going down degrades only the slots it owns. [What cluster mode changes, and what it costs](architecture.md#one-shard-down-on-a-cluster).
 
-- **Script loading** fans out `SCRIPT LOAD` to every master individually. A cluster client only loads the script onto the node it happens to route to; the others would answer `EVALSHA` with `NOSCRIPT` the first time they saw a key. A `NOSCRIPT` response triggers a reload on just that node.
-- **`getStats()` and `resetAll()`** scan every master separately and merge the results. `SCAN`'s cursor is only meaningful to the node that issued it - there is no such thing as a cluster-wide scan.
-- **Multi-key `DEL`** (clearing every scope for one identifier) is done key-by-key with bounded concurrency instead of one batched command, because the keys can land on different masters and a cross-shard `DEL` fails outright with `CROSSSLOT`.
-- **A single master going down degrades only the slots it owns.** Cluster errors are counted and logged but never flip the store's overall readiness the way a single-node disconnect does - the other two-thirds of your keyspace keeps enforcing normally.
-
-Covered by `tests/redisCluster.test.js` (9 tests) against a live 3-node cluster; see [Testing](#testing) for how to point the suite at one.
+Covered by `tests/redisCluster.test.js` against a live 3-node cluster; see [Testing](#testing) for how to point the suite at one.
 
 ---
 
@@ -131,13 +68,13 @@ Covered by `tests/redisCluster.test.js` (9 tests) against a live 3-node cluster;
 
 A rate limiter sits in front of every request, so its failure mode is the service's failure mode. This one is explicit:
 
-- Commands are **not** queued while the socket is down, so they fail immediately instead of piling up.
+- Commands are not queued while the socket is down, so they fail immediately instead of piling up.
 - Every check is raced against `commandTimeoutMs` (default 250ms).
 - Connection attempts are rate limited to one per `reconnectCooldownMs`, so a dead Redis costs one attempt per second rather than one per request.
 - `failOpen` decides what happens next: `true` (default) allows the request, `false` rejects it with `Retry-After: 1`. Both paths are counted in `store.metrics` (`degradedAllowed` / `degradedDenied`), and repeated errors are logged once per window instead of once per request.
 - `/health` reports 503 while Redis is unreachable, so a load balancer can route around the instance.
 
-Measured on this repo with Redis killed mid-traffic: requests complete in 1-2ms on the degraded path, and enforcement resumes on its own once Redis returns.
+Measured on this repo with Redis killed mid-traffic: requests complete in 1-2ms on the degraded path, and enforcement resumes on its own once Redis returns. [Choosing between fail-open and fail-closed](architecture.md#fail-open-or-fail-closed), and [the full failure table](architecture.md#the-full-table).
 
 ---
 
@@ -252,7 +189,7 @@ app.use(rateLimiter({
 app.set('trust proxy', 1);   // number of proxies you actually control
 ```
 
-Only do this if the proxy **overwrites** `X-Forwarded-For` rather than appending to a client-supplied value — otherwise the header becomes a free bypass. The middleware logs a warning once if it sees `X-Forwarded-For` while `trust proxy` is unset.
+Only do this if the proxy overwrites `X-Forwarded-For` rather than appending to a client-supplied value, otherwise the header becomes a free bypass. The middleware logs a warning once if it sees `X-Forwarded-For` while `trust proxy` is unset. [Both failure modes, in detail](architecture.md#the-proxy-problem).
 
 ---
 
@@ -392,11 +329,7 @@ Both demos drain on `SIGTERM` and `SIGINT`: the listener stops, in-flight reques
 - Any identity a client can choose is not an identity. Validate it, or bound the damage.
 - Admin endpoints on a rate limiter are the rate limiter. Unauthenticated `reset` is a bypass, and unauthenticated `stats` leaks whatever you used as an identifier.
 
-Points to talk about:
-- Distributed systems (multi-server coordination, one clock, atomic scripts)
-- Race conditions and how the Lua script prevents them
-- Performance trade-offs (Redis vs Postgres vs in-memory)
-- Production concerns (bounded failure, TTL derivation, graceful shutdown, metrics, monitoring)
+All four are worked through, with the code that implements them, in [architecture.md](architecture.md).
 
 ---
 
