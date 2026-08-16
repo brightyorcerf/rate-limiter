@@ -1,3 +1,8 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=1200">
 <title>Rate Limiter Runtime Topology</title>
 <style>
   :root {
@@ -39,10 +44,15 @@
 
   .shell {
     height: 100%;
-    min-height: 100vh;
+    max-height: 900px;
     display: grid;
     grid-template-rows: auto 1fr auto;
     background: var(--void);
+  }
+
+  body {
+    display: grid;
+    align-content: center;
   }
 
   /* ---------- top strip ---------- */
@@ -428,12 +438,10 @@
     .marching { animation: none; }
   }
 
-  @media (max-width: 1000px) {
-    .body { grid-template-columns: 1fr; }
-    .rail, .panel { border: none; border-top: 1px solid var(--rule); }
-    .canvas-wrap { height: 58vh; }
-  }
+
 </style>
+</head>
+<body>
 
 <div class="shell">
   <header class="strip">
@@ -1142,3 +1150,5 @@
   requestAnimationFrame(frame);
 })();
 </script>
+</body>
+</html>
