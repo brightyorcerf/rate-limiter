@@ -4,7 +4,7 @@
  * Library entry point.
  *
  * Requiring this module must never start a server - `package.json:main` used to
- * point at the demo, so `require('rateguard')` opened a listening socket on
+ * point at the demo, so `require('rate-limiter')` opened a listening socket on
  * port 3000. The demos live behind `npm start` / `npm run start:redis`.
  */
 

@@ -2,7 +2,7 @@
 
 Distributed rate limiting for Express, using a token bucket over Redis or memory.
 
-![Isometric map of the RateGuard runtime: thirteen modules as buildings, tracing a distributed request over Redis from validation through the middleware, identity, the Redis store, the Lua script, Redis itself, and back out through the response and metrics.](docs/system-map.png)
+![Isometric map of the rate-limiter runtime: thirteen modules as buildings, tracing a distributed request over Redis from validation through the middleware, identity, the Redis store, the Lua script, Redis itself, and back out through the response and metrics.](docs/system-map.png)
 
 One request, distributed over Redis, traced module by module: [trace it yourself](https://brightyorcerf.github.io/rate-limiter/system-map.html) through any of the six real flows, or read [architecture.md](architecture.md) for why it is built this way and what breaks at each scale.
 
@@ -79,8 +79,8 @@ Reproduce with `npm run bench`; the harness is [tests/bench.js](tests/bench.js).
 ### Quick start (in-memory)
 
 ```bash
-git clone <your-fork-url> rateguard
-cd rateguard
+git clone <your-fork-url> rate-limiter
+cd rate-limiter
 npm install
 
 npm start
@@ -115,7 +115,7 @@ Requires Node 18.17 or newer.
 ### Basic Express integration
 
 ```javascript
-const rateLimiter = require('rateguard');
+const rateLimiter = require('rate-limiter');
 
 // Aggregate net. Mounted before the routes, or it only ever runs on 404s.
 app.use(rateLimiter({ requestsPerMinute: 300, scope: 'global' }));
@@ -130,7 +130,7 @@ Limiters that do not bring their own store share one in-memory store, so ten lim
 ### With Redis (multi-server)
 
 ```javascript
-const { createRateLimiter, RedisStore } = require('rateguard');
+const { createRateLimiter, RedisStore } = require('rate-limiter');
 
 const store = new RedisStore({
   url: process.env.REDIS_URL,       // or host/port/password

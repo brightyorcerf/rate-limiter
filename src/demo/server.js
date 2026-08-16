@@ -222,7 +222,7 @@ app.get('/api/status', (req, res) => {
 
 app.get('/', (req, res) => {
   res.json({
-    message: 'RateGuard demo (in-memory)',
+    message: 'rate-limiter demo (in-memory)',
     endpoints: [
       'GET /health',
       'GET /api/status',
@@ -246,7 +246,7 @@ app.use((err, req, res, next) => {
 
 function start() {
   const server = app.listen(PORT, () => {
-    console.log(`[Server] RateGuard demo (in-memory) listening on http://localhost:${PORT}`);
+    console.log(`[Server] rate-limiter demo (in-memory) listening on http://localhost:${PORT}`);
     if (!ADMIN_TOKEN) {
       console.log('[Server] ADMIN_TOKEN not set: admin endpoints and the bypass are disabled');
     }

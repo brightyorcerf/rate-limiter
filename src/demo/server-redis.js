@@ -221,7 +221,7 @@ app.get('/api/status', (req, res) => {
 
 app.get('/', (req, res) => {
   res.json({
-    message: 'RateGuard demo (Redis)',
+    message: 'rate-limiter demo (Redis)',
     endpoints: [
       'GET /health',
       'GET /api/status',
@@ -256,7 +256,7 @@ async function start() {
   }
 
   const server = app.listen(PORT, () => {
-    console.log(`[Server] RateGuard demo (Redis) listening on http://localhost:${PORT}`);
+    console.log(`[Server] rate-limiter demo (Redis) listening on http://localhost:${PORT}`);
     if (!ADMIN_TOKEN) {
       console.log('[Server] ADMIN_TOKEN not set: admin endpoints are disabled');
     }

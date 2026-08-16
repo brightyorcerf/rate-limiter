@@ -1,6 +1,6 @@
 # Architecture
 
-This document explains how RateGuard works and why each decision was made. The README tells you how to use the library. This one tells you how to defend it.
+This document explains how the rate limiter works and why each decision was made. The README tells you how to use the library. This one tells you how to defend it.
 
 Everything here points at real code. Where the implementation is naive, or where a decision has a cost, that is said out loud, because an interviewer will find those spots and "I know, here is the trade-off" is a much stronger answer than being surprised.
 
@@ -433,7 +433,7 @@ Some deliberate asymmetries between the two:
 
 Notice the arithmetic is written twice, once in JavaScript and once in Lua. That is real duplication and a real risk: the two could drift. It is mitigated rather than eliminated, by tests that assert both backends produce identical values for identical state (`tests/memoryStore.test.js`, `tests/redisStore.test.js`), which is why the README can claim they agree. The alternative, running the JS arithmetic against values fetched from Redis, would reintroduce exactly the race in section 4. Given the choice between duplicated logic and a lost update, duplicate the logic and test the equivalence.
 
-The seam pays for itself in three places beyond testability. `npm test` runs the full middleware suite with zero infrastructure. `require('rateguard')` does not pull in `redis` at all unless you ask for it, because `RedisStore` is a lazy property getter (`src/index.js:27`). And a single-instance deployment does not need to run Redis to get correct limiting, which is a real cost saving for small services and a real fidelity trap for large ones.
+The seam pays for itself in three places beyond testability. `npm test` runs the full middleware suite with zero infrastructure. `require('rate-limiter')` does not pull in `redis` at all unless you ask for it, because `RedisStore` is a lazy property getter (`src/index.js:27`). And a single-instance deployment does not need to run Redis to get correct limiting, which is a real cost saving for small services and a real fidelity trap for large ones.
 
 That trap is worth being loud about. The memory store is not "Redis but slower", it is a different guarantee. Three pods with a memory store each enforce the limit independently, so your real limit is 3x what you configured, and it changes when you autoscale. The store you pick is a correctness decision, not a performance one.
 
