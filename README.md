@@ -2,9 +2,9 @@
 
 Distributed rate limiting for Express, using a token bucket over Redis or memory.
 
-![Isometric map of the RateGuard runtime: thirteen modules as buildings, tracing a distributed request over Redis from validation through the middleware, identity, the Redis store, the Lua script, Redis itself, and back out through the response and metrics.](docs/system-map.svg)
+![Isometric map of the RateGuard runtime: thirteen modules as buildings, tracing a distributed request over Redis from validation through the middleware, identity, the Redis store, the Lua script, Redis itself, and back out through the response and metrics.](docs/system-map.png)
 
-The blue path above is one request, distributed over Redis, traced module by module: [architecture.md](architecture.md) explains why it's built this way and what breaks at each scale. The same map, [interactive](https://claude.ai/code/artifact/f1c18832-437a-43e8-8a93-04842ac4cb8a): pick any of the six real flows (in memory, over Redis, Redis unavailable, sharded across masters, expiry and eviction, admin and reset), click a building for what it does and how, or step the payload through one call at a time. Source at [docs/system-map.html](docs/system-map.html).
+One request, distributed over Redis, traced module by module: [trace it yourself](https://brightyorcerf.github.io/rate-limiter/system-map.html) through any of the six real flows, or read [architecture.md](architecture.md) for why it is built this way and what breaks at each scale.
 
 ---
 
@@ -23,26 +23,7 @@ Every client holds a bucket of tokens. Tokens accrue continuously at `requestsPe
 
 Nothing runs on a timer: the bucket is a token count plus the timestamp it was last touched, so its current state is always derivable on read.
 
-On Redis, the whole read-refill-consume cycle runs inside one Lua script, so concurrent servers cannot double-spend a token, and the script reads the clock from Redis rather than from the caller. Buckets are keyed `ratelimit:<scope>|<identifier>`, one bucket per limiter rather than one per client, with a TTL derived from each bucket's refill time. [The reasoning behind each of those](architecture.md#4-atomicity-or-why-the-obvious-code-is-wrong).
-
-### Architecture
-
-```
-┌─────────────┐      ┌─────────────┐      ┌─────────────┐
-│  Server 1   │      │  Server 2   │      │  Server 3   │
-│   :3000     │      │   :3001     │      │   :3002     │
-└──────┬──────┘      └──────┬──────┘      └──────┬──────┘
-       │                    │                    │
-       └────────────────────┼────────────────────┘
-                            │
-                     ┌──────▼──────┐
-                     │             │
-                     │    Redis    │
-                     │             │
-                     └─────────────┘
-```
-
-Every server pointed at the same Redis shares one bucket per (scope, identifier), and Redis supplies the clock, so limits hold across the fleet rather than per process.
+Every server pointed at the same Redis shares one bucket per (scope, identifier), so limits hold across the fleet rather than per process. The whole read-refill-consume cycle runs inside one Lua script, so concurrent servers cannot double-spend a token, and the script reads the clock from Redis rather than from the caller. Buckets are keyed `ratelimit:<scope>|<identifier>`, one bucket per limiter rather than one per client, with a TTL derived from each bucket's refill time. [The reasoning behind each of those](architecture.md#4-atomicity-or-why-the-obvious-code-is-wrong).
 
 ### Redis Cluster
 
