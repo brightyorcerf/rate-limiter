@@ -112,13 +112,14 @@ class TokenBucket {
   }
 
   /**
-   * @returns {{tokens: number, rawTokens: number, capacity: number, refillRate: number, resetMs: number}}
+   * `tokens` is the exact count; callers that want a whole number floor it.
+   *
+   * @returns {{tokens: number, capacity: number, refillRate: number, resetMs: number}}
    */
   getState() {
     this.refill();
     return {
-      tokens: Math.floor(this.tokens),
-      rawTokens: this.tokens,
+      tokens: this.tokens,
       capacity: this.capacity,
       refillRate: this.refillRate,
       resetMs: this.getResetMs()

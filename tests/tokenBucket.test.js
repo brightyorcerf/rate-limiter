@@ -112,14 +112,14 @@ test('a clock moving backwards neither mints nor destroys tokens', () => {
 
   bucket.consume();
   bucket.consume();
-  const before = bucket.getState().rawTokens;
+  const before = bucket.getState().tokens;
 
   clock.set(900_000); // NTP step backwards
-  assert.equal(bucket.getState().rawTokens, before, 'no change while the clock is behind');
+  assert.equal(bucket.getState().tokens, before, 'no change while the clock is behind');
 
   clock.advance(1000);
   assert.ok(
-    Math.abs(bucket.getState().rawTokens - (before + 1)) < 1e-9,
+    Math.abs(bucket.getState().tokens - (before + 1)) < 1e-9,
     'accrual resumes from the earlier reading'
   );
 });
@@ -142,7 +142,7 @@ test('frequent refills do not drift from a single long refill', () => {
   coarse.advance(10_000);
   coarseBucket.refill();
 
-  const drift = Math.abs(fineBucket.getState().rawTokens - coarseBucket.getState().rawTokens);
+  const drift = Math.abs(fineBucket.getState().tokens - coarseBucket.getState().tokens);
   assert.ok(drift < 1e-9, `drift after 10k refills was ${drift}`);
 });
 
@@ -156,7 +156,7 @@ test('reconfigure preserves the consumed fraction', () => {
   bucket.reconfigure(10, 0.5);
   assert.equal(bucket.capacity, 10);
   assert.equal(bucket.refillRate, 0.5);
-  assert.ok(Math.abs(bucket.getState().rawTokens - 2) < 1e-9, '20% of the new capacity');
+  assert.ok(Math.abs(bucket.getState().tokens - 2) < 1e-9, '20% of the new capacity');
 });
 
 test('reconfigure on a grow does not strip existing allowance', () => {
@@ -165,5 +165,5 @@ test('reconfigure on a grow does not strip existing allowance', () => {
   bucket.consume(5);
 
   bucket.reconfigure(100, 1);
-  assert.ok(Math.abs(bucket.getState().rawTokens - 50) < 1e-9);
+  assert.ok(Math.abs(bucket.getState().tokens - 50) < 1e-9);
 });

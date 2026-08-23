@@ -61,15 +61,12 @@ test('emits a coherent header set on allow and on deny', async (t) => {
   assert.equal(first.status, 200);
   assert.equal(first.headers.get('ratelimit-limit'), '2');
   assert.equal(first.headers.get('ratelimit-remaining'), '1');
-  assert.equal(first.headers.get('x-ratelimit-limit'), '2');
   assert.equal(first.headers.get('retry-after'), null, 'no Retry-After while allowed');
+  assert.equal(first.headers.get('x-ratelimit-limit'), null, 'legacy aliases are gone');
 
-  // Reset is time until the bucket is back at capacity, and the legacy header
-  // carries the same instant as an ISO timestamp.
+  // Reset is time until the bucket is back at capacity.
   const resetSeconds = Number(first.headers.get('ratelimit-reset'));
   assert.ok(resetSeconds > 0 && resetSeconds <= 60, `unexpected reset ${resetSeconds}`);
-  const resetAt = new Date(first.headers.get('x-ratelimit-reset')).getTime();
-  assert.ok(Math.abs(resetAt - (Date.now() + resetSeconds * 1000)) < 2000);
 
   await app.get('/');
   const denied = await app.get('/');
@@ -102,7 +99,7 @@ test('requestsPerMinute: 0 denies everything without an impossible Retry-After',
   const res = await app.get('/');
   assert.equal(res.status, 429);
   assert.equal(res.headers.get('retry-after'), null, 'a limit that never refills has no retry time');
-  assert.equal(res.headers.get('x-ratelimit-reset'), null, 'non-finite reset must not be sent');
+  assert.equal(res.headers.get('ratelimit-reset'), null, 'non-finite reset must not be sent');
   assert.equal((await res.json()).retryAfter, null);
 });
 
@@ -232,15 +229,16 @@ test('a store failure surfaces as a 500 rather than an unhandled rejection', asy
   assert.equal((await app.get('/')).status, 500);
 });
 
-test('an identifier of null lets the request through and is counted', async (t) => {
+test('an identifier of null lets the request through and warns once', async (t) => {
   const store = new MemoryStore({ autoCleanup: false });
+  const warnings = [];
   const limiter = rateLimiter({
     requestsPerMinute: 1,
     capacity: 1,
     scope: 'none',
     store,
     identifier: () => null,
-    logger: { warn() {} }
+    logger: { warn: (m) => warnings.push(m) }
   });
   const app = await serve((a) => {
     a.get('/', limiter, (req, res) => res.json({ ok: true }));
@@ -251,8 +249,9 @@ test('an identifier of null lets the request through and is counted', async (t) 
   });
 
   assert.equal((await app.get('/')).status, 200);
-  assert.equal((await app.get('/')).status, 200);
-  assert.equal(limiter.metrics.unidentified, 2);
+  assert.equal((await app.get('/')).status, 200, 'unlimited: no bucket was ever charged');
+  assert.equal(warnings.length, 1, 'warns once, not once per request');
+  assert.match(warnings[0], /passing unlimited/);
 });
 
 test('a custom handler owns the rejection response', async (t) => {

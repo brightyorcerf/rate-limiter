@@ -68,24 +68,16 @@ function warnAboutProxy(req, logger, state) {
 function applyHeaders(res, result) {
   if (res.headersSent) return;
 
-  const remaining = Math.max(0, result.remaining);
-
-  // IETF draft names.
+  // IETF draft names only; the legacy X-RateLimit-* aliases were dropped.
   res.setHeader('RateLimit-Limit', result.limit);
-  res.setHeader('RateLimit-Remaining', remaining);
+  res.setHeader('RateLimit-Remaining', Math.max(0, result.remaining));
 
-  // Legacy names, kept for existing clients.
-  res.setHeader('X-RateLimit-Limit', result.limit);
-  res.setHeader('X-RateLimit-Remaining', remaining);
-
-  // `resetMs` is time until the bucket is back at capacity. Two cases must not
-  // produce a reset header: a non-finite value (`new Date(Infinity)
-  // .toISOString()` throws), and a rejection that waiting cannot resolve -
-  // advertising "resets now" for a limiter that never refills is a lie.
+  // `resetMs` is time until the bucket is back at capacity. A rejection that
+  // waiting cannot resolve must not advertise a reset - saying "resets now"
+  // for a limiter that never refills is a lie.
   const unsatisfiable = !result.allowed && !Number.isFinite(result.retryAfterMs);
   if (!unsatisfiable && Number.isFinite(result.resetMs)) {
     res.setHeader('RateLimit-Reset', Math.ceil(result.resetMs / 1000));
-    res.setHeader('X-RateLimit-Reset', new Date(Date.now() + result.resetMs).toISOString());
   }
 
   if (!result.allowed && Number.isFinite(result.retryAfterMs)) {
@@ -108,7 +100,7 @@ function applyHeaders(res, result) {
  * @param {string} [options.message]
  * @param {number} [options.statusCode=429]
  * @param {object} [options.logger=console]
- * @returns {Function} Express middleware, with .scope/.store/.metrics/.close()
+ * @returns {Function} Express middleware, with .scope/.store/.close()
  */
 function createRateLimiter(options = {}) {
   const requestsPerMinute = assertNumber(options.requestsPerMinute ?? 60, 'requestsPerMinute', {
@@ -144,7 +136,6 @@ function createRateLimiter(options = {}) {
     logger: options.logger ?? console
   };
 
-  const metrics = { allowed: 0, denied: 0, skipped: 0, unidentified: 0, errors: 0, degraded: 0 };
   const state = { warnedAboutProxy: false, warnedAboutIdentifier: false };
 
   async function rateLimiterMiddleware(req, res, next) {
@@ -152,14 +143,10 @@ function createRateLimiter(options = {}) {
     // callbacks, header serialisation and the store are all inside the try, and
     // every failure is handed to the error handler instead of rejecting.
     try {
-      if (config.skip(req)) {
-        metrics.skipped += 1;
-        return next();
-      }
+      if (config.skip(req)) return next();
 
       const rawIdentifier = config.identifier(req);
       if (rawIdentifier === null || rawIdentifier === undefined || rawIdentifier === '') {
-        metrics.unidentified += 1;
         if (!state.warnedAboutIdentifier) {
           state.warnedAboutIdentifier = true;
           config.logger.warn?.(
@@ -178,15 +165,10 @@ function createRateLimiter(options = {}) {
         tokens: config.cost
       });
 
-      if (result.degraded) metrics.degraded += 1;
       if (config.headers) applyHeaders(res, result);
 
-      if (result.allowed) {
-        metrics.allowed += 1;
-        return next();
-      }
+      if (result.allowed) return next();
 
-      metrics.denied += 1;
       if (config.handler) return config.handler(req, res, next);
 
       const retryAfterSeconds = Number.isFinite(result.retryAfterMs)
@@ -203,7 +185,6 @@ function createRateLimiter(options = {}) {
         remaining: Math.max(0, result.remaining)
       });
     } catch (err) {
-      metrics.errors += 1;
       return next(err);
     }
   }
@@ -211,7 +192,6 @@ function createRateLimiter(options = {}) {
   rateLimiterMiddleware.config = config;
   rateLimiterMiddleware.scope = config.scope;
   rateLimiterMiddleware.store = config.store;
-  rateLimiterMiddleware.metrics = metrics;
   /** Only closes the store if this limiter owns it. */
   rateLimiterMiddleware.close = async () => {
     if (config.store !== sharedMemoryStore) await config.store.close?.();
@@ -220,31 +200,6 @@ function createRateLimiter(options = {}) {
   return rateLimiterMiddleware;
 }
 
-/**
- * Named configurations. `scope` is set explicitly so a preset keeps its own
- * bucket even if another limiter happens to share its numbers.
- */
-const presets = {
-  strict: (options = {}) =>
-    createRateLimiter({ requestsPerMinute: 10, scope: 'preset-strict', ...options }),
-
-  moderate: (options = {}) =>
-    createRateLimiter({ requestsPerMinute: 60, scope: 'preset-moderate', ...options }),
-
-  relaxed: (options = {}) =>
-    createRateLimiter({ requestsPerMinute: 120, scope: 'preset-relaxed', ...options }),
-
-  // 1000/min sustained, but no more than 200 back-to-back.
-  api: (options = {}) =>
-    createRateLimiter({
-      requestsPerMinute: 1000,
-      capacity: 200,
-      scope: 'preset-api',
-      ...options
-    })
-};
-
 module.exports = createRateLimiter;
-module.exports.presets = presets;
 module.exports.getSharedMemoryStore = getSharedMemoryStore;
 module.exports.closeSharedMemoryStore = closeSharedMemoryStore;

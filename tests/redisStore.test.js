@@ -197,10 +197,6 @@ test('stats use SCAN, count by scope, and never leak identifiers', async (t) => 
   assert.equal(stats.totalClients, 2);
   assert.deepEqual(stats.byScope, { 'redis-strict': 1, other: 1 });
   assert.equal(JSON.stringify(stats).includes('SECRET_API_KEY'), false);
-
-  const detailed = await store.getStats({ includeIdentifiers: true });
-  assert.equal(JSON.stringify(detailed).includes('SECRET_API_KEY'), false);
-  assert.equal(detailed.sampledClients.length, 2);
 });
 
 test('reset clears one scope or all of them', async (t) => {

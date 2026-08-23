@@ -2,7 +2,7 @@
 
 const TokenBucket = require('../algorithms/tokenBucket');
 const { assertNumber, assertFunction } = require('../internal/validate');
-const { normalizeIdentifier, normalizeScope, hashIdentifier } = require('../internal/identity');
+const { normalizeIdentifier, normalizeScope } = require('../internal/identity');
 
 /**
  * In-process store. Correct for a single server; use RedisStore for more.
@@ -61,7 +61,7 @@ class MemoryStore {
    * Fetch or create a bucket, reconciling configuration drift.
    *
    * A bucket created under one configuration must not keep serving another:
-   * that is how `X-RateLimit-Limit` ends up advertising 100 for a bucket that
+   * that is how `RateLimit-Limit` ends up advertising 100 for a bucket that
    * physically holds 5.
    */
   getBucket(key, capacity, refillRate) {
@@ -89,12 +89,11 @@ class MemoryStore {
    * bound trades a little enforcement fidelity for a hard memory ceiling.
    */
   evictIfNeeded() {
-    while (this.buckets.size > this.maxClients) {
-      const oldest = this.buckets.keys().next();
-      if (oldest.done) break;
-      this.buckets.delete(oldest.value);
-      this.metrics.evicted += 1;
-    }
+    // Called on every insert, so the map is never more than one over the bound.
+    if (this.buckets.size <= this.maxClients) return;
+    const [oldest] = this.buckets.keys();
+    this.buckets.delete(oldest);
+    this.metrics.evicted += 1;
   }
 
   /**
@@ -158,35 +157,24 @@ class MemoryStore {
   }
 
   /**
-   * Counts and per-scope cardinality only.
-   *
-   * Identifiers are credentials in the API-key configuration the README
-   * documents, so they are never returned by default; when explicitly
-   * requested they are hashed.
-   *
-   * @param {{includeIdentifiers?: boolean, sampleLimit?: number}} [options]
+   * Counts and per-scope cardinality only. Identifiers are credentials in the
+   * API-key configuration the README documents, so they are never returned.
    */
-  async getStats(options = {}) {
+  async getStats() {
     const byScope = {};
-    const sample = [];
 
     for (const key of this.buckets.keys()) {
       const scope = key.slice(0, key.indexOf('|'));
       byScope[scope] = (byScope[scope] ?? 0) + 1;
-      if (options.includeIdentifiers && sample.length < (options.sampleLimit ?? 100)) {
-        sample.push({ scope, identifierHash: hashIdentifier(key.slice(key.indexOf('|') + 1)) });
-      }
     }
 
-    const stats = {
+    return {
       backend: 'memory',
       totalClients: this.buckets.size,
       maxClients: this.maxClients,
       byScope,
       metrics: { ...this.metrics }
     };
-    if (options.includeIdentifiers) stats.sampledClients = sample;
-    return stats;
   }
 
   /**

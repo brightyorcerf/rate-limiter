@@ -16,7 +16,7 @@ const crypto = require('crypto');
 const MAX_IDENTIFIER_LENGTH = 128;
 
 // C0 controls + DEL. These enable log injection and corrupt Redis keys.
-const CONTROL_CHARS = new RegExp('[\\u0000-\\u001f\\u007f]', 'g');
+const CONTROL_CHARS = /[\x00-\x1f\x7f]/g;
 
 const SCOPE_PATTERN = /^[A-Za-z0-9._:-]{1,64}$/;
 
@@ -65,16 +65,18 @@ function hashIdentifier(identifier, length = 16) {
  * Derive the default bucket scope from a limiter's configuration.
  *
  * Two limiters with identical limits share a bucket; limiters with different
- * limits never do. The hash is a pure function of the config, so independent
- * servers agree on it without coordination - which is what makes distributed
- * limiting work while still keeping a 5/min endpoint out of a 120/min bucket.
+ * limits never do. It is a pure function of the config, so independent servers
+ * agree on it without coordination - which is what makes distributed limiting
+ * work while still keeping a 5/min endpoint out of a 120/min bucket. Readable
+ * rather than hashed, so `redis-cli --scan` shows which limiter owns a key.
  *
  * @param {{ capacity: number, refillRate: number, cost: number }} config
  * @returns {string}
  */
 function scopeFor({ capacity, refillRate, cost }) {
-  const canonical = `c=${capacity};r=${refillRate};t=${cost}`;
-  return `auto-${crypto.createHash('sha1').update(canonical).digest('hex').slice(0, 10)}`;
+  // `.` is legal in a scope but `refillRate` is fractional, so the decimal
+  // point survives as-is; SCOPE_PATTERN allows it.
+  return `auto-c${capacity}-r${refillRate}-t${cost}`;
 }
 
 /**

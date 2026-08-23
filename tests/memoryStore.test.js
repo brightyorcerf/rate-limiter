@@ -93,7 +93,7 @@ test('the cleanup timer never keeps the process alive', () => {
   assert.equal(store.cleanupInterval, null);
 });
 
-test('stats never expose identifiers unless explicitly asked, and then hashed', async () => {
+test('stats never expose identifiers', async () => {
   const store = new MemoryStore({ autoCleanup: false });
   await store.checkLimit('SECRET_API_KEY', LIMIT_5);
 
@@ -101,11 +101,6 @@ test('stats never expose identifiers unless explicitly asked, and then hashed', 
   assert.equal(stats.totalClients, 1);
   assert.deepEqual(stats.byScope, { strict: 1 });
   assert.equal(JSON.stringify(stats).includes('SECRET_API_KEY'), false);
-
-  const detailed = await store.getStats({ includeIdentifiers: true });
-  assert.equal(detailed.sampledClients.length, 1);
-  assert.equal(JSON.stringify(detailed).includes('SECRET_API_KEY'), false);
-  assert.match(detailed.sampledClients[0].identifierHash, /^[0-9a-f]{16}$/);
 
   await store.close();
 });

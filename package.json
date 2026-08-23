@@ -6,8 +6,7 @@
   "exports": {
     ".": "./src/index.js",
     "./memory-store": "./src/storage/memoryStore.js",
-    "./redis-store": "./src/storage/redisStore.js",
-    "./token-bucket": "./src/algorithms/tokenBucket.js"
+    "./redis-store": "./src/storage/redisStore.js"
   },
   "files": [
     "src",
@@ -19,7 +18,7 @@
   },
   "scripts": {
     "start": "node src/demo/server.js",
-    "start:redis": "node src/demo/server-redis.js",
+    "start:redis": "STORE=redis node src/demo/server.js",
     "dev": "node --watch src/demo/server.js",
     "test": "node --test \"tests/*.test.js\"",
     "bench": "node tests/bench.js"

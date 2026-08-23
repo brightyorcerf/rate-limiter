@@ -2,7 +2,7 @@
 
 const redis = require('redis');
 const { assertNumber, withTimeout } = require('../internal/validate');
-const { normalizeIdentifier, normalizeScope, hashIdentifier } = require('../internal/identity');
+const { normalizeIdentifier, normalizeScope } = require('../internal/identity');
 
 /**
  * Distributed store. Multiple servers share one bucket per (scope, identifier).
@@ -24,23 +24,22 @@ const { normalizeIdentifier, normalizeScope, hashIdentifier } = require('../inte
  *               raced against `commandTimeoutMs`, and connect attempts are
  *               rate limited so a dead Redis costs one attempt per cooldown.
  *
- * Redis Cluster (pass `rootNodes` instead of `host`/`port`/`url`) is supported
- * on top of the same three properties, with the differences that come from
- * sharding across masters:
- *
- *   - `checkLimit` still touches exactly one key, so it stays atomic and
- *     "one clock" per bucket - a single bucket always lives on the same
- *     master, which supplies its own `TIME`. Clocks *between* masters can
- *     still disagree; that only matters if you compare timestamps across
- *     buckets, which nothing here does.
- *   - `getStats()`/`resetAll()`/scoped `reset()` fan out to every master and
- *     aggregate (SCAN and multi-key DEL are not cluster-wide operations on
- *     their own), so they cost one round trip per master instead of one.
- *   - Bounded failure is now per-shard: a single master being down degrades
- *     only the buckets whose keys hash to it. The other masters keep
- *     enforcing normally, which is different from the single-node case where
- *     any outage degrades every bucket.
+ * Single-node only. Cluster support (`rootNodes`, per-master script loading,
+ * per-node SCAN, CROSSSLOT-safe DEL) was removed as unused; `checkLimit` still
+ * touches exactly one key, so it is slot-safe if it is ever reintroduced.
  */
+
+// TTL bounds. Derived from refill time rather than fixed, but the padding and
+// the clamps never varied per deployment.
+const TTL_PADDING_SECONDS = 60;
+const MIN_TTL_SECONDS = 60;
+const MAX_TTL_SECONDS = 24 * 60 * 60;
+
+// What a fail-closed rejection advertises while the backend is unusable.
+const DEGRADED_RETRY_AFTER_MS = 1000;
+
+// Throttle window for repeated error lines.
+const LOG_INTERVAL_MS = 5000;
 
 /**
  * KEYS[1] = bucket key
@@ -129,29 +128,14 @@ class RedisStore {
    * @param {string} [options.password]
    * @param {number} [options.db=0]
    * @param {object} [options.socket] - merged into the node-redis socket options (TLS, etc.)
-   * @param {Array<{url?: string, host?: string, port?: number}>} [options.rootNodes] -
-   *   presence switches to Redis Cluster mode (`redis.createCluster`). At least 3 nodes
-   *   recommended, so topology discovery survives any single node being down. `host`/`port`/
-   *   `url`/`db` above are ignored in this mode; `username`/`password`/`socket` still apply,
-   *   to every node.
    * @param {string} [options.keyPrefix='ratelimit:']
    * @param {boolean} [options.failOpen=true] - allow (true) or reject (false) when Redis is unusable
    * @param {number} [options.commandTimeoutMs=250] - per-request budget for the Lua call
    * @param {number} [options.connectTimeoutMs=1000]
    * @param {number} [options.reconnectCooldownMs=1000] - min gap between connect attempts
-   * @param {number} [options.ttlPaddingSeconds=60]
    * @param {object} [options.logger=console]
-   * @param {number} [options.logIntervalMs=5000] - throttle window for repeated errors
    */
   constructor(options = {}) {
-    const isCluster = Array.isArray(options.rootNodes);
-    if (options.rootNodes !== undefined && !isCluster) {
-      throw new TypeError('rootNodes must be an array when provided');
-    }
-    if (isCluster && options.rootNodes.length === 0) {
-      throw new RangeError('rootNodes must contain at least one node');
-    }
-
     // Defaults first, caller's values second, and no blind spread of the raw
     // options object afterwards: `{ port: undefined }` used to overwrite the
     // resolved default with undefined.
@@ -159,7 +143,6 @@ class RedisStore {
       url: options.url,
       host: options.host ?? '127.0.0.1',
       port: options.port === undefined ? 6379 : Number(options.port),
-      rootNodes: isCluster ? options.rootNodes : null,
       username: options.username,
       password: options.password,
       db: options.db ?? 0,
@@ -172,24 +155,13 @@ class RedisStore {
         options.reconnectCooldownMs ?? 1000,
         'reconnectCooldownMs'
       ),
-      ttlPaddingSeconds: assertNumber(options.ttlPaddingSeconds ?? 60, 'ttlPaddingSeconds'),
-      minTtlSeconds: assertNumber(options.minTtlSeconds ?? 60, 'minTtlSeconds'),
-      maxTtlSeconds: assertNumber(options.maxTtlSeconds ?? 24 * 60 * 60, 'maxTtlSeconds'),
-      degradedRetryAfterMs: assertNumber(
-        options.degradedRetryAfterMs ?? 1000,
-        'degradedRetryAfterMs'
-      ),
-      logger: options.logger ?? console,
-      logIntervalMs: assertNumber(options.logIntervalMs ?? 5000, 'logIntervalMs', {
-        allowZero: true
-      })
+      logger: options.logger ?? console
     };
 
-    if (!isCluster && (!Number.isFinite(this.options.port) || this.options.port <= 0)) {
+    if (!Number.isFinite(this.options.port) || this.options.port <= 0) {
       throw new RangeError(`port must be a positive number, received ${options.port}`);
     }
 
-    this.isCluster = isCluster;
     this.client = null;
     this.isReady = false;
     this.closed = false;
@@ -224,11 +196,10 @@ class RedisStore {
    * clients in memory.
    */
   ttlFor(capacity, refillRate) {
-    const { ttlPaddingSeconds, minTtlSeconds, maxTtlSeconds } = this.options;
-    if (refillRate <= 0) return maxTtlSeconds;
+    if (refillRate <= 0) return MAX_TTL_SECONDS;
 
     const secondsToFull = Math.ceil(capacity / refillRate);
-    return Math.min(maxTtlSeconds, Math.max(minTtlSeconds, secondsToFull + ttlPaddingSeconds));
+    return Math.min(MAX_TTL_SECONDS, Math.max(MIN_TTL_SECONDS, secondsToFull + TTL_PADDING_SECONDS));
   }
 
   /**
@@ -261,36 +232,26 @@ class RedisStore {
   /** @private */
   async openClient() {
     const { connectTimeoutMs } = this.options;
-    const client = this.isCluster ? this.buildClusterClient() : this.buildSingleClient();
+    const client = this.buildClient();
 
     // An unhandled 'error' event on a node-redis client is fatal to the
-    // process, so this listener is attached before connecting.
-    //
-    // For a single node, 'error' means *the* connection is broken, so it is
-    // treated as global unreadiness - ensureReady() then fails fast instead of
-    // waiting on a socket that is reconnecting. A cluster client re-emits
-    // every underlying node's errors on itself, and one dead node in an
-    // otherwise healthy cluster must not degrade traffic for the other slots,
-    // so cluster errors are counted and logged but do not flip readiness;
-    // whichever request actually hits the dead node's slot fails and is
-    // caught per-request by checkLimit()'s own try/catch instead.
+    // process, so this listener is attached before connecting. 'error' means
+    // the connection is broken, so it is treated as unreadiness -
+    // ensureReady() then fails fast instead of waiting on a socket that is
+    // reconnecting.
     client.on('error', (err) => {
-      if (!this.isCluster) this.isReady = false;
+      this.isReady = false;
       this.metrics.storeErrors += 1;
       this.logThrottled('error', `redis-error:${err.code ?? err.name}`, err.message);
     });
-    // The cluster client has no 'ready' event (only 'connect'); readiness is
-    // instead set once `connect()` resolves below, for both shapes.
-    if (!this.isCluster) {
-      client.on('ready', () => {
-        this.isReady = true;
-        this.nextConnectAttemptAt = 0;
-        this.logThrottled('info', 'redis-ready', 'connection ready');
-      });
-      client.on('reconnecting', () => {
-        this.isReady = false;
-      });
-    }
+    client.on('ready', () => {
+      this.isReady = true;
+      this.nextConnectAttemptAt = 0;
+      this.logThrottled('info', 'redis-ready', 'connection ready');
+    });
+    client.on('reconnecting', () => {
+      this.isReady = false;
+    });
     client.on('end', () => {
       this.isReady = false;
       // Drop the reference unless we closed on purpose, so the next request
@@ -305,13 +266,12 @@ class RedisStore {
     await withTimeout(client.connect(), connectTimeoutMs, 'redis connect');
     this.isReady = true;
     this.metrics.connects += 1;
-    if (this.isCluster) this.logThrottled('info', 'redis-ready', 'cluster connection ready');
 
     await this.loadScript();
   }
 
   /** @private */
-  buildSingleClient() {
+  buildClient() {
     const { url, host, port, username, password, db, socket, connectTimeoutMs } = this.options;
 
     return redis.createClient({
@@ -333,64 +293,14 @@ class RedisStore {
     });
   }
 
-  /**
-   * Redis Cluster does not accept a `SELECT`ed database (always db 0), and
-   * `rootNodes` replaces `host`/`port`/`url` as the discovery mechanism -
-   * `defaults` applies auth/socket settings to every node the client opens,
-   * including ones discovered later via `MOVED`/topology refresh.
-   *
-   * @private
-   */
-  buildClusterClient() {
-    const { rootNodes, username, password, socket, connectTimeoutMs } = this.options;
-
-    return redis.createCluster({
-      rootNodes: rootNodes.map((node) =>
-        node.url ? { url: node.url } : { socket: { host: node.host, port: node.port } }
-      ),
-      defaults: {
-        ...(username ? { username } : {}),
-        ...(password ? { password } : {}),
-        socket: {
-          connectTimeout: connectTimeoutMs,
-          reconnectStrategy: (retries) => Math.min(2000, 50 * 2 ** Math.min(retries, 6)),
-          ...socket
-        },
-        disableOfflineQueue: true
-      }
-    });
-  }
-
-  /**
-   * Load the token-bucket script.
-   *
-   * On a single node this is one SCRIPT LOAD. On a cluster it must run on
-   * every master individually: EVALSHA is routed by key slot to whichever
-   * master owns it, and SCRIPT LOAD does not propagate between nodes on its
-   * own - loading it against only one node leaves EVALSHA failing with
-   * NOSCRIPT for every key that happens to hash to a different master.
-   *
-   * @private
-   */
+  /** @private */
   async loadScript() {
     try {
-      if (this.isCluster) {
-        const masters = this.client.masters ?? [];
-        const shas = await withTimeout(
-          Promise.all(masters.map((node) => node.client.scriptLoad(LUA_TOKEN_BUCKET))),
-          this.options.connectTimeoutMs,
-          'redis SCRIPT LOAD (cluster)'
-        );
-        // SHA1 is a pure function of the script's bytes, so every node loads
-        // the same value - this is a sanity check, not a merge.
-        this.scriptSha = shas[0] ?? null;
-      } else {
-        this.scriptSha = await withTimeout(
-          this.client.scriptLoad(LUA_TOKEN_BUCKET),
-          this.options.connectTimeoutMs,
-          'redis SCRIPT LOAD'
-        );
-      }
+      this.scriptSha = await withTimeout(
+        this.client.scriptLoad(LUA_TOKEN_BUCKET),
+        this.options.connectTimeoutMs,
+        'redis SCRIPT LOAD'
+      );
     } catch (err) {
       // Not fatal: checkLimit falls back to loading it on first use.
       this.scriptSha = null;
@@ -424,10 +334,8 @@ class RedisStore {
   }
 
   /**
-   * EVALSHA, with one reload on NOSCRIPT (Redis restart, SCRIPT FLUSH, or on a
-   * cluster: a newly promoted or newly joined master that never received the
-   * script). Shipping the full script on every request wastes bandwidth and
-   * parse time.
+   * EVALSHA, with one reload on NOSCRIPT (Redis restart or SCRIPT FLUSH).
+   * Shipping the full script on every request wastes bandwidth and parse time.
    *
    * @private
    */
@@ -441,10 +349,7 @@ class RedisStore {
       if (!String(err.message ?? '').includes('NOSCRIPT')) throw err;
 
       this.metrics.scriptReloads += 1;
-      // Re-fan-out to every current master, not just a single scriptLoad: the
-      // node this key hashes to may not be the node that was missing it.
-      await this.loadScript();
-      if (!this.scriptSha) this.scriptSha = await this.client.scriptLoad(LUA_TOKEN_BUCKET);
+      this.scriptSha = await this.client.scriptLoad(LUA_TOKEN_BUCKET);
       return this.client.evalSha(this.scriptSha, { keys: [key], arguments: args });
     }
   }
@@ -530,8 +435,8 @@ class RedisStore {
       allowed: false,
       limit: capacity,
       remaining: 0,
-      retryAfterMs: this.options.degradedRetryAfterMs,
-      resetMs: this.options.degradedRetryAfterMs,
+      retryAfterMs: DEGRADED_RETRY_AFTER_MS,
+      resetMs: DEGRADED_RETRY_AFTER_MS,
       degraded: true
     };
   }
@@ -563,37 +468,16 @@ class RedisStore {
   }
 
   /**
-   * DEL a set of keys that may span multiple hash slots.
-   *
-   * On a single node, one multi-key DEL (batched) is cheapest. On a cluster,
-   * a multi-key DEL across slots fails outright with CROSSSLOT, so each key
-   * has to go in its own command; those are issued with bounded concurrency
-   * rather than one at a time; correct routing to whichever master owns each
-   * key is handled by the cluster client itself.
+   * One DEL with a million arguments blocks the server just as badly as the
+   * KEYS call this replaced, so it goes in batches.
    *
    * @private
    * @param {string[]} keys
    */
   async deleteKeys(keys) {
-    if (keys.length === 0) return 0;
-
-    if (!this.isCluster) {
-      // One DEL with a million arguments blocks the server just as badly as
-      // the KEYS call this replaced, so it goes in batches too.
-      let removed = 0;
-      for (let i = 0; i < keys.length; i += 500) {
-        removed += await this.client.del(keys.slice(i, i + 500));
-      }
-      return removed;
-    }
-
-    const concurrency = 50;
     let removed = 0;
-    for (let i = 0; i < keys.length; i += concurrency) {
-      const results = await Promise.all(
-        keys.slice(i, i + concurrency).map((key) => this.client.del(key))
-      );
-      removed += results.reduce((sum, n) => sum + n, 0);
+    for (let i = 0; i < keys.length; i += 500) {
+      removed += await this.client.del(keys.slice(i, i + 500));
     }
     return removed;
   }
@@ -602,34 +486,17 @@ class RedisStore {
    * Cursor-based key enumeration. KEYS is O(N) and blocks the single-threaded
    * server for the whole scan.
    *
-   * On a cluster, SCAN is per-node: a cursor from one master means nothing to
-   * another, so the client has no cluster-wide cursor to hand back. Each
-   * master's keyspace is scanned independently and the results concatenated.
-   *
    * @private
    * @param {string} match
    * @param {number} [limit=100000] - safety bound on how much we will hold
    */
   async scanKeys(match, limit = 100_000) {
-    if (this.isCluster) {
-      const found = [];
-      for (const node of this.client.masters ?? []) {
-        found.push(...(await this.scanNode(node.client, match, limit - found.length)));
-        if (found.length >= limit) break;
-      }
-      return found;
-    }
-    return this.scanNode(this.client, match, limit);
-  }
-
-  /** @private */
-  async scanNode(nodeClient, match, limit) {
     const found = [];
     // node-redis 5 requires the cursor as a string and throws on a number.
     let cursor = '0';
 
     do {
-      const reply = await nodeClient.scan(cursor, { MATCH: match, COUNT: 500 });
+      const reply = await this.client.scan(cursor, { MATCH: match, COUNT: 500 });
       cursor = String(reply.cursor);
       found.push(...reply.keys);
     } while (cursor !== '0' && found.length < limit);
@@ -639,11 +506,9 @@ class RedisStore {
 
   /**
    * Counts and per-scope cardinality. Identifiers are credentials in the
-   * API-key configuration, so they are never returned in the clear.
-   *
-   * @param {{includeIdentifiers?: boolean, sampleLimit?: number}} [options]
+   * API-key configuration, so they are never returned.
    */
-  async getStats(options = {}) {
+  async getStats() {
     const base = {
       backend: 'redis',
       connected: this.isReady,
@@ -658,25 +523,15 @@ class RedisStore {
 
     const keys = await this.scanKeys(`${this.options.keyPrefix}*`);
     const byScope = {};
-    const sample = [];
 
     for (const key of keys) {
       const withoutPrefix = key.slice(this.options.keyPrefix.length);
       const separator = withoutPrefix.indexOf('|');
       const scope = separator === -1 ? 'unknown' : withoutPrefix.slice(0, separator);
       byScope[scope] = (byScope[scope] ?? 0) + 1;
-
-      if (options.includeIdentifiers && sample.length < (options.sampleLimit ?? 100)) {
-        sample.push({
-          scope,
-          identifierHash: hashIdentifier(withoutPrefix.slice(separator + 1))
-        });
-      }
     }
 
-    const stats = { ...base, available: true, totalClients: keys.length, byScope };
-    if (options.includeIdentifiers) stats.sampledClients = sample;
-    return stats;
+    return { ...base, available: true, totalClients: keys.length, byScope };
   }
 
   /**
@@ -758,10 +613,10 @@ class RedisStore {
    * @private
    */
   logThrottled(level, dedupeKey, message) {
-    const { logger, logIntervalMs } = this.options;
+    const { logger } = this.options;
     const now = Date.now();
     const last = this.lastLoggedAt.get(dedupeKey) ?? 0;
-    if (now - last < logIntervalMs) return;
+    if (now - last < LOG_INTERVAL_MS) return;
 
     this.lastLoggedAt.set(dedupeKey, now);
     const write = logger[level] ?? logger.log;
