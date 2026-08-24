@@ -1,4 +1,5 @@
-.DS_Store 
-*.rdb 
+.DS_Store
+*.rdb
 *.log
 node_modules/
+.claude/

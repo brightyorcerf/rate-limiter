@@ -25,24 +25,6 @@ Nothing runs on a timer: the bucket is a token count plus the timestamp it was l
 
 Every server pointed at the same Redis shares one bucket per (scope, identifier), so limits hold across the fleet rather than per process. The whole read-refill-consume cycle runs inside one Lua script, so concurrent servers cannot double-spend a token, and the script reads the clock from Redis rather than from the caller. Buckets are keyed `ratelimit:<scope>|<identifier>`, one bucket per limiter rather than one per client, with a TTL derived from each bucket's refill time. [The reasoning behind each of those](architecture.md#4-atomicity-or-why-the-obvious-code-is-wrong).
 
-### Redis Cluster
-
-Pass `rootNodes` instead of `host`/`port`/`url` and `RedisStore` switches to `redis.createCluster`:
-
-```javascript
-const store = new RedisStore({
-  rootNodes: [
-    { url: 'redis://10.0.0.1:6379' },
-    { url: 'redis://10.0.0.2:6379' },
-    { url: 'redis://10.0.0.3:6379' }
-  ]
-});
-```
-
-`checkLimit` is slot-safe for free: every call touches exactly one key, so the cluster client routes it to the right shard with no extra work. Script loading, `getStats()`, `resetAll()` and multi-key `DEL` all had to be built to fan out across masters, and a single master going down degrades only the slots it owns. [What cluster mode changes, and what it costs](architecture.md#one-shard-down-on-a-cluster).
-
-Covered by `tests/redisCluster.test.js` against a live 3-node cluster; see [Testing](#testing) for how to point the suite at one.
-
 ---
 
 ## When Redis is unavailable
@@ -186,7 +168,7 @@ Only do this if the proxy overwrites `X-Forwarded-For` rather than appending to 
 | `identifier` | function | `(req) => req.ip` | Client identity. Return a falsy value to skip. |
 | `skip` | function | `() => false` | Bypass condition. |
 | `handler` | function | `null` | Custom rejection response. |
-| `headers` | boolean | `true` | Emit the `RateLimit-*` / `X-RateLimit-*` headers. |
+| `headers` | boolean | `true` | Emit the `RateLimit-*` headers. |
 | `message` | string | `"Too many requests..."` | Message in the default 429 body. |
 | `statusCode` | number | `429` | Rejection status. |
 | `logger` | object | `console` | Anything with `warn`/`error`/`log`. |
@@ -197,18 +179,14 @@ Invalid configuration throws at wire-up rather than misbehaving per request: `Na
 
 | Option | Default | Description |
 |--------|---------|-------------|
-| `url` / `host` / `port` | `127.0.0.1:6379` | `url` wins when both are given. Ignored in cluster mode. |
-| `rootNodes` | unset | Array of `{ url }` or `{ host, port }`. Presence switches to Redis Cluster mode (`redis.createCluster`); see [Redis Cluster](#redis-cluster). |
-| `username` / `password` / `db` | - | Passed through to node-redis. `db` is not supported in cluster mode (Redis Cluster is always db 0). |
+| `url` / `host` / `port` | `127.0.0.1:6379` | `url` wins when both are given. |
+| `username` / `password` / `db` | - | Passed through to node-redis. |
 | `socket` | `{}` | Merged into the socket options (TLS, etc.). |
 | `keyPrefix` | `ratelimit:` | Key namespace. |
 | `failOpen` | `true` | Allow (`true`) or reject (`false`) when Redis is unusable. |
 | `commandTimeoutMs` | `250` | Per-request budget for the Lua call. |
 | `connectTimeoutMs` | `1000` | Connect / `SCRIPT LOAD` budget. |
 | `reconnectCooldownMs` | `1000` | Minimum gap between connect attempts. |
-| `minTtlSeconds` / `maxTtlSeconds` / `ttlPaddingSeconds` | `60` / `86400` / `60` | Bounds for the derived key TTL. |
-| `degradedRetryAfterMs` | `1000` | `Retry-After` used when failing closed. |
-| `logIntervalMs` | `5000` | Error-log throttle window. |
 
 ### MemoryStore options
 
@@ -225,10 +203,9 @@ Invalid configuration throws at wire-up rather than misbehaving per request: `Na
 
 | Header | Meaning |
 |--------|---------|
-| `RateLimit-Limit` / `X-RateLimit-Limit` | Bucket capacity in force |
-| `RateLimit-Remaining` / `X-RateLimit-Remaining` | Whole tokens left |
+| `RateLimit-Limit` | Bucket capacity in force |
+| `RateLimit-Remaining` | Whole tokens left |
 | `RateLimit-Reset` | Seconds until the bucket is back at capacity |
-| `X-RateLimit-Reset` | The same instant as an ISO-8601 timestamp |
 | `Retry-After` | Seconds until the next token, on rejection only. Never `0`, and omitted entirely when waiting cannot help (a limiter that never refills). |
 
 Both storage backends produce identical values for the same state.
@@ -265,11 +242,10 @@ curl -H "Authorization: Bearer $ADMIN_TOKEN" \
 ```bash
 npm test                                                                          # unit + integration
 TEST_REDIS_URL=redis://127.0.0.1:6379 npm test                                    # + the Redis suite
-TEST_REDIS_CLUSTER_NODES=127.0.0.1:7000,127.0.0.1:7001,127.0.0.1:7002 npm test    # + the cluster suite
 npm run bench                                                                      # latency harness
 ```
 
-54 tests over the bucket arithmetic, both storage backends, and the middleware. The Redis- and cluster-backed tests skip themselves when their target isn't reachable rather than failing. Covered explicitly, because each one was once broken:
+45 tests over the bucket arithmetic, both storage backends, and the middleware. The Redis-backed tests skip themselves when Redis isn't reachable rather than failing. Covered explicitly, because each one was once broken:
 
 - exhausting a strict endpoint must not affect a relaxed one
 - rotating an unrecognised API key must not mint quota
@@ -279,8 +255,6 @@ npm run bench                                                                   
 - waiting exactly `Retry-After` must be enough to succeed
 - a clock moving backwards must neither mint nor destroy tokens
 - stats must never return identifiers in the clear
-- on a cluster, a downed master must only degrade the slots it owns
-- on a cluster, `EVALSHA` must not `NOSCRIPT` on a master the client didn't happen to route to first
 
 [tests/tests.txt](tests/tests.txt) is the manual curl runbook, including the multi-server checks.
 
