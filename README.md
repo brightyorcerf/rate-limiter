@@ -6,6 +6,8 @@ Distributed rate limiting for Express, using a token bucket over Redis or memory
 
 One request, distributed over Redis, traced module by module: [trace it yourself](https://brightyorcerf.github.io/rate-limiter/system-map.html) through any of the six real flows, or read [architecture.md](architecture.md) for why it is built this way and what breaks at each scale.
 
+**[Open the playground](https://brightyorcerf.github.io/rate-limiter/playground.html)** to drive traffic through three servers sharing one bucket, then race them with a naive read-then-write, hang Redis, or kill it.
+
 ---
 
 ## How It Works

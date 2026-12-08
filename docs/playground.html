@@ -1,0 +1,481 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rate Limiter Playground</title>
+<meta name="description" content="Drive traffic through three servers sharing one Redis token bucket, then race it, hang Redis, or kill it.">
+<style>
+  :root {
+    --void: #07090d; --panel: #0b0f15; --rule: #1a212c; --edge: #2c384a;
+    --text: #c6ced9; --bright: #eaf0f7; --mid: #8b97a5; --dim: #59636f;
+    --accent: #3e7bfa; --payload: #8fbcff; --ok: #58a36b; --warn: #c9903c; --fail: #b8564b;
+    --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--void); color: var(--text); font: 13px/1.55 var(--mono); }
+  main { max-width: 1100px; margin: 0 auto; padding: 28px 16px 48px; }
+  h1 { color: var(--bright); font-size: 20px; margin: 0 0 6px; font-weight: 600; }
+  p { margin: 0 0 10px; max-width: 75ch; }
+  a { color: var(--payload); }
+  .sub { color: var(--mid); }
+  .stage { background: var(--panel); border: 1px solid var(--rule); border-radius: 6px; margin: 18px 0 12px; }
+  canvas { display: block; width: 100%; height: 360px; }
+  .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 1px; background: var(--rule); border: 1px solid var(--rule); border-radius: 6px; overflow: hidden; }
+  .stat { background: var(--panel); padding: 10px 12px; }
+  .stat b { display: block; font-size: 20px; color: var(--bright); font-weight: 600; font-variant-numeric: tabular-nums; }
+  .stat span { color: var(--mid); font-size: 11px; }
+  .stat.bad b { color: var(--fail); }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; margin-top: 12px; }
+  fieldset { border: 1px solid var(--rule); border-radius: 6px; margin: 0; padding: 10px 12px 12px; background: var(--panel); min-width: 0; }
+  legend { color: var(--mid); padding: 0 4px; font-size: 11px; text-transform: uppercase; letter-spacing: .06em; }
+  label { display: flex; justify-content: space-between; gap: 8px; margin-top: 6px; }
+  output { color: var(--bright); }
+  input[type=range] { width: 100%; accent-color: var(--accent); }
+  .seg { display: flex; gap: 4px; flex-wrap: wrap; margin-top: 4px; }
+  button { font: inherit; color: var(--text); background: var(--void); border: 1px solid var(--edge); border-radius: 4px; padding: 6px 10px; cursor: pointer; }
+  button:hover { border-color: var(--mid); }
+  button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  button[aria-pressed=true] { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .hint { color: var(--dim); font-size: 11px; margin-top: 6px; }
+  .log { font-size: 12px; min-height: 9.5em; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .log div { color: var(--mid); }
+  .log div:first-child { color: var(--text); }
+  ol { margin: 6px 0 0; padding-left: 20px; }
+  li { margin-bottom: 4px; }
+  footer { color: var(--dim); font-size: 11px; margin-top: 18px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Rate limiter playground</h1>
+  <p class="sub">Three servers behind a load balancer share one token bucket in Redis. Send traffic through them, race them, hang Redis, or kill it.</p>
+
+  <div class="stage"><canvas id="cv" role="img" aria-label="Animated diagram: clients send requests through a load balancer to three servers, which check a shared token bucket in Redis"></canvas></div>
+
+  <div class="stats" aria-live="off">
+    <div class="stat"><b id="m-allowed">0</b><span>allowed</span></div>
+    <div class="stat"><b id="m-denied">0</b><span>429 rejected</span></div>
+    <div class="stat"><b id="m-degradedAllowed">0</b><span>degraded · allowed</span></div>
+    <div class="stat"><b id="m-degradedDenied">0</b><span>degraded · rejected</span></div>
+    <div class="stat" id="ds"><b id="m-doubleSpent">0</b><span>tokens double-spent</span></div>
+    <div class="stat"><b id="p-healthy">–</b><span>p50 check, healthy</span></div>
+    <div class="stat"><b id="p-degraded">–</b><span>p50 check, degraded</span></div>
+  </div>
+
+  <div class="grid">
+    <fieldset>
+      <legend>Traffic</legend>
+      <label for="rps">requests / s <output id="o-rps"></output></label>
+      <input type="range" id="rps" min="0" max="20" step="1" data-cfg="rps">
+      <div class="seg"><button id="burst">Burst ×20 at once</button><button id="reset">Reset</button></div>
+    </fieldset>
+
+    <fieldset>
+      <legend>Bucket</legend>
+      <label for="capacity">capacity <output id="o-capacity"></output></label>
+      <input type="range" id="capacity" min="1" max="30" step="1" data-cfg="capacity">
+      <label for="rate">refill tokens / s <output id="o-rate"></output></label>
+      <input type="range" id="rate" min="0" max="10" step="0.5" data-cfg="rate">
+    </fieldset>
+
+    <fieldset>
+      <legend>Write path</legend>
+      <div class="seg" data-seg="mode">
+        <button data-val="lua">Atomic Lua script</button>
+        <button data-val="naive">Naive GET then SET</button>
+      </div>
+      <div class="hint">Naive: read the count, decide on the server, write it back. Two round trips with a gap between them.</div>
+    </fieldset>
+
+    <fieldset>
+      <legend>Redis</legend>
+      <div class="seg" data-seg="redis">
+        <button data-val="up">Healthy</button>
+        <button data-val="hung">Hung (SIGSTOP)</button>
+        <button data-val="dead">Dead (SIGKILL)</button>
+      </div>
+      <div class="seg" data-seg="failOpen" style="margin-top:8px">
+        <button data-val="true">Fail open</button>
+        <button data-val="false">Fail closed</button>
+      </div>
+    </fieldset>
+
+    <fieldset>
+      <legend>Network</legend>
+      <label for="L">one-way latency, ms <output id="o-L"></output></label>
+      <input type="range" id="L" min="5" max="100" step="5" data-cfg="L">
+      <div class="seg" data-seg="speed">
+        <button data-val="1">1×</button>
+        <button data-val="0.25">¼× slow motion</button>
+      </div>
+      <div class="hint">Exaggerated so you can watch packets. On loopback it is ~0.2 ms.</div>
+    </fieldset>
+
+    <fieldset>
+      <legend>Redis store log</legend>
+      <div class="log" id="log"></div>
+      <div class="hint">Repeated lines are throttled to one per 5 s, as in the real store.</div>
+    </fieldset>
+  </div>
+
+  <div class="grid">
+    <fieldset>
+      <legend>Things to try</legend>
+      <ol>
+        <li><b>Burst</b> with the Atomic script: exactly <i>capacity</i> requests get through, across all three servers.</li>
+        <li>Switch to <b>Naive</b> and burst again: every server reads the same count before any writes it back, so the same tokens are spent twice.</li>
+        <li><b>Hang</b> Redis: sockets stay open, so every check waits the full 250 ms timeout before degrading.</li>
+        <li><b>Kill</b> Redis: checks fail in ~0 ms, and each server tries to reconnect at most once a second.</li>
+        <li>Make Redis <b>healthy</b> again: limits come back on their own. After a kill the bucket starts full, because the state was in memory.</li>
+      </ol>
+    </fieldset>
+  </div>
+
+  <footer>
+    A browser simulation of <a href="https://github.com/brightyorcerf/rate-limiter/blob/main/src/storage/redisStore.js">src/storage/redisStore.js</a>: the same token-bucket arithmetic, 250 ms command timeout, 1 s reconnect cooldown, 1 s connect timeout and fail-open/closed paths. Timings are simulated, not measured.
+    · <a href="https://github.com/brightyorcerf/rate-limiter">repo</a> · <a href="system-map.html">system map</a>
+  </footer>
+</main>
+
+<script id="sim">
+// Pure simulation, no DOM. Times are simulated milliseconds.
+const Sim = (() => {
+  const TIMEOUT = 250, COOLDOWN = 1000, CONNECT_TIMEOUT = 1000, LB_MS = 90, LOG_WINDOW = 5000;
+  const cfg = { rps: 3, capacity: 10, rate: 1, mode: 'lua', redis: 'up', failOpen: true, L: 40, speed: 1 };
+  const S = {
+    now: 0, acc: 0, rr: 0, events: [], dots: [], logs: [], logged: new Map(), inflight: new Set(),
+    servers: [0, 1, 2].map((i) => ({ i, name: 'server' + (i + 1), ready: false, pending: null, nextConnectAt: 0 })),
+    redis: { tokens: null, last: 0 },
+    // Ground truth: the budget a perfectly serialised bucket would have.
+    ledger: { tokens: null, last: 0 },
+    m: { allowed: 0, denied: 0, degradedAllowed: 0, degradedDenied: 0, doubleSpent: 0 },
+    lat: { healthy: [], degraded: [] }
+  };
+
+  const at = (t, fn) => S.events.push({ t, fn });
+  const dot = (a, b, kind, dur) => { const d = { a, b, kind, t0: S.now, t1: S.now + dur }; S.dots.push(d); return d; };
+
+  function log(key, msg) {
+    const last = S.logged.get(key);
+    if (last !== undefined && S.now - last < LOG_WINDOW) return;
+    S.logged.set(key, S.now);
+    S.logs.unshift({ t: S.now, msg });
+    if (S.logs.length > 8) S.logs.length = 8;
+  }
+
+  // Same arithmetic as the Lua script: lazy refill, capped, no backwards time.
+  function refilled(b) {
+    if (b.tokens === null) return cfg.capacity;
+    return Math.min(cfg.capacity, b.tokens + Math.max(0, S.now - b.last) / 1000 * cfg.rate);
+  }
+
+  function spend() {
+    const t = refilled(S.ledger);
+    if (t >= 1) S.ledger.tokens = t - 1;
+    else { S.ledger.tokens = t; S.m.doubleSpent++; }
+    S.ledger.last = S.now;
+  }
+
+  function luaScript() {
+    const t = refilled(S.redis);
+    const ok = t >= 1;
+    S.redis.tokens = ok ? t - 1 : t;
+    S.redis.last = S.now;
+    if (ok) spend();
+    return ok;
+  }
+
+  function respond(req, kind) {
+    S.m[kind]++;
+    const arr = kind.startsWith('degraded') ? S.lat.degraded : S.lat.healthy;
+    arr.push(S.now - req.t0);
+    if (arr.length > 50) arr.shift();
+    dot(req.s, 'client', kind, LB_MS);
+  }
+
+  function degrade(s, req, why) {
+    log('degraded' + s.i, `${s.name}: rate limit check failed (${why}); failing ${cfg.failOpen ? 'open' : 'closed'}`);
+    respond(req, cfg.failOpen ? 'degradedAllowed' : 'degradedDenied');
+  }
+
+  // ensureReady(): ready -> go; connect in flight -> share it; in cooldown -> fail fast.
+  function withRedis(s, ok, fail) {
+    if (s.ready) return ok();
+    if (s.pending) return void s.pending.push([ok, fail]);
+    if (S.now < s.nextConnectAt) return fail('connect suppressed by cooldown');
+    s.pending = [[ok, fail]];
+    const finish = (good, why) => {
+      const waiting = s.pending;
+      s.pending = null;
+      if (good) { s.ready = true; log('ready' + s.i, `${s.name}: connection ready`); }
+      else { s.nextConnectAt = S.now + COOLDOWN; log('conn' + s.i, `${s.name}: connect failed (${why}), next attempt in 1s`); }
+      waiting.forEach(([a, b]) => (good ? a() : b(why)));
+    };
+    if (cfg.redis === 'dead') at(S.now + 1, () => finish(false, 'ECONNREFUSED'));
+    else if (cfg.redis === 'hung') at(S.now + CONNECT_TIMEOUT, () => finish(false, 'connect timeout'));
+    else at(S.now + 2 * cfg.L, () => (cfg.redis === 'up' ? finish(true) : finish(false, 'ECONNREFUSED')));
+  }
+
+  // One round trip raced against the command timeout. `op` runs inside Redis on arrival.
+  function call(s, req, op, cb) {
+    let settled = false;
+    const go = dot(s.i, 'redis', 'req', cfg.L);
+    const fail = (why) => { if (settled) return; settled = true; go.gone = true; S.inflight.delete(fail); degrade(s, req, why); };
+    S.inflight.add(fail);
+    at(S.now + TIMEOUT, () => fail(`timed out after ${TIMEOUT}ms`));
+    at(S.now + cfg.L, () => {
+      if (settled) return;
+      if (cfg.redis === 'hung') { go.stuck = true; return; }
+      if (cfg.redis === 'dead') { s.ready = false; return fail('connection reset'); }
+      const r = op();
+      dot('redis', s.i, r === true || (r && r.tokens >= 1) ? 'ok' : 'no', cfg.L);
+      at(S.now + cfg.L, () => { if (settled) return; settled = true; go.gone = true; S.inflight.delete(fail); cb(r); });
+    });
+  }
+
+  function naive(s, req) {
+    call(s, req, () => ({ tokens: refilled(S.redis), t: S.now }), (snap) => {
+      if (snap.tokens < 1) return respond(req, 'denied');
+      spend();
+      call(s, req, () => { S.redis.tokens = snap.tokens - 1; S.redis.last = snap.t; return true; },
+        () => respond(req, 'allowed'));
+    });
+  }
+
+  function check(s, req) {
+    req.t0 = S.now;
+    withRedis(s,
+      () => (cfg.mode === 'lua'
+        ? call(s, req, luaScript, (ok) => respond(req, ok ? 'allowed' : 'denied'))
+        : naive(s, req)),
+      (why) => degrade(s, req, why));
+  }
+
+  function send() {
+    const s = S.servers[S.rr++ % 3];
+    const req = { s: s.i };
+    dot('client', s.i, 'req', LB_MS);
+    at(S.now + LB_MS, () => check(s, req));
+  }
+
+  function step(dt) {
+    const end = S.now + dt;
+    S.acc += dt * cfg.rps / 1000;
+    while (S.acc >= 1) { S.acc--; send(); }
+    for (;;) {
+      let i = -1;
+      for (let j = 0; j < S.events.length; j++) {
+        if (S.events[j].t <= end && (i < 0 || S.events[j].t < S.events[i].t)) i = j;
+      }
+      if (i < 0) break;
+      const e = S.events.splice(i, 1)[0];
+      S.now = Math.max(S.now, e.t);
+      e.fn();
+    }
+    S.now = end;
+    S.dots = S.dots.filter((d) => !d.gone && (d.stuck || S.now < d.t1 + 30));
+  }
+
+  function setRedis(st) {
+    const prev = cfg.redis;
+    if (st === prev) return;
+    cfg.redis = st;
+    if (st === 'dead') {
+      S.servers.forEach((s) => { s.ready = false; });
+      S.redis.tokens = null;
+      S.ledger.tokens = null;
+      log('kill', 'redis killed: connections dropped, bucket state lost');
+      // A closed socket rejects every command still in flight, immediately.
+      [...S.inflight].forEach((fail) => fail('connection closed'));
+    } else if (st === 'hung') {
+      log('hang', 'redis hung: sockets stay open, nothing answers');
+    } else {
+      log('up', prev === 'dead' ? 'redis restarted empty: every bucket starts full' : 'redis resumed');
+      S.dots = S.dots.filter((d) => !d.stuck);
+    }
+  }
+
+  function reset() {
+    Object.keys(S.m).forEach((k) => { S.m[k] = 0; });
+    S.lat.healthy = []; S.lat.degraded = [];
+    S.redis.tokens = null; S.ledger.tokens = null;
+    S.logs = []; S.logged.clear();
+    S.events = []; S.dots = []; S.inflight.clear();
+  }
+
+  return { cfg, S, step, send, setRedis, reset, refilled, TIMEOUT };
+})();
+if (typeof module !== 'undefined') module.exports = Sim;
+</script>
+
+<script>
+(() => {
+  const { cfg, S } = Sim;
+  const $ = (id) => document.getElementById(id);
+  const css = getComputedStyle(document.documentElement);
+  const col = Object.fromEntries(['panel', 'rule', 'edge', 'text', 'bright', 'mid', 'dim', 'payload', 'ok', 'warn', 'fail', 'void']
+    .map((k) => [k, css.getPropertyValue('--' + k).trim()]));
+  const font = css.getPropertyValue('--mono');
+  const kindColor = { req: col.payload, ok: col.ok, no: col.fail, allowed: col.ok, denied: col.fail, degradedAllowed: col.warn, degradedDenied: col.warn };
+
+  // Controls
+  document.querySelectorAll('input[data-cfg]').forEach((el) => {
+    const key = el.dataset.cfg;
+    el.value = cfg[key];
+    const show = () => { $('o-' + key).textContent = cfg[key]; };
+    el.addEventListener('input', () => { cfg[key] = Number(el.value); show(); });
+    show();
+  });
+  document.querySelectorAll('[data-seg]').forEach((seg) => {
+    const key = seg.dataset.seg;
+    const buttons = [...seg.querySelectorAll('button')];
+    const paint = () => buttons.forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.val === String(cfg[key]))));
+    buttons.forEach((b) => b.addEventListener('click', () => {
+      const v = b.dataset.val;
+      if (key === 'redis') Sim.setRedis(v);
+      else cfg[key] = key === 'failOpen' ? v === 'true' : key === 'speed' ? Number(v) : v;
+      paint();
+    }));
+    paint();
+  });
+  $('burst').addEventListener('click', () => { for (let i = 0; i < 20; i++) Sim.send(); });
+  $('reset').addEventListener('click', () => Sim.reset());
+
+  // Canvas
+  const cv = $('cv'), ctx = cv.getContext('2d');
+  let W = 0, H = 0, narrow = false;
+  function resize() {
+    W = cv.clientWidth;
+    narrow = W < 640;
+    H = narrow ? 520 : 360;
+    cv.style.height = H + 'px';
+    const dpr = window.devicePixelRatio || 1;
+    cv.width = W * dpr; cv.height = H * dpr;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+  window.addEventListener('resize', resize);
+  resize();
+
+  function pos(p) {
+    if (narrow) {
+      if (p === 'client') return [W / 2, 46];
+      if (p === 'redis') return [W / 2, H - 100];
+      return [W * (0.18 + p * 0.32), 210];
+    }
+    if (p === 'client') return [70, H / 2];
+    if (p === 'redis') return [W - 140, H / 2];
+    return [W * 0.42, H * (0.2 + p * 0.3)];
+  }
+
+  function line(a, b, color, dash) {
+    ctx.strokeStyle = color; ctx.setLineDash(dash || []);
+    ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke();
+    ctx.setLineDash([]);
+  }
+  function box(c, w, h, stroke) {
+    ctx.fillStyle = col.panel; ctx.strokeStyle = stroke;
+    ctx.beginPath(); ctx.roundRect(c[0] - w / 2, c[1] - h / 2, w, h, 5); ctx.fill(); ctx.stroke();
+  }
+  function text(s, x, y, color, size, align) {
+    ctx.fillStyle = color; ctx.font = `${size || 12}px ${font}`; ctx.textAlign = align || 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(s, x, y);
+  }
+
+  function draw() {
+    ctx.clearRect(0, 0, W, H);
+    const c = pos('client'), r = pos('redis');
+    const linkColor = cfg.redis === 'up' ? col.edge : cfg.redis === 'hung' ? col.warn : col.fail;
+
+    for (let i = 0; i < 3; i++) {
+      line(c, pos(i), col.edge);
+      line(pos(i), r, linkColor, cfg.redis === 'dead' ? [4, 5] : null);
+    }
+
+    // Clients + load balancer
+    ctx.fillStyle = col.panel; ctx.strokeStyle = col.edge;
+    ctx.beginPath(); ctx.arc(c[0], c[1], 24, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    text('LB', c[0], c[1], col.bright, 12);
+    text('clients', c[0], c[1] + (narrow ? -36 : 40), col.mid, 11);
+
+    // Servers
+    const sw = narrow ? 96 : 120;
+    S.servers.forEach((s) => {
+      const p = pos(s.i);
+      let status = 'not connected', sc = col.dim;
+      if (s.ready) { status = 'ready'; sc = col.ok; }
+      else if (s.pending) { status = 'connecting…'; sc = col.warn; }
+      else if (S.now < s.nextConnectAt) { status = `retry in ${((s.nextConnectAt - S.now) / 1000).toFixed(1)}s`; sc = col.fail; }
+      box(p, sw, 46, col.edge);
+      text(s.name, p[0], p[1] - 9, col.bright, 12);
+      text(status, p[0], p[1] + 10, sc, 10);
+    });
+
+    // Redis + bucket
+    const rw = narrow ? Math.min(W - 32, 240) : 220, rh = 150;
+    box(r, rw, rh, linkColor);
+    const label = { up: 'redis · healthy', hung: 'redis · hung', dead: 'redis · killed' }[cfg.redis];
+    text(label, r[0], r[1] - rh / 2 + 18, cfg.redis === 'up' ? col.bright : linkColor, 12);
+    if (cfg.redis === 'dead') {
+      text('no process, no state', r[0], r[1] + 4, col.dim, 11);
+    } else {
+      const t = Sim.refilled(S.redis), cap = cfg.capacity;
+      const cell = 14, gap = 3, cols = 10, rows = Math.ceil(cap / cols);
+      const gx = r[0] - (cols * (cell + gap) - gap) / 2, gy = r[1] - 30;
+      for (let k = 0; k < cap; k++) {
+        const x = gx + (k % cols) * (cell + gap), y = gy + Math.floor(k / cols) * (cell + gap);
+        ctx.strokeStyle = col.edge; ctx.strokeRect(x + 0.5, y + 0.5, cell - 1, cell - 1);
+        const fill = Math.max(0, Math.min(1, t - k));
+        if (fill > 0) { ctx.fillStyle = col.payload; ctx.globalAlpha = fill < 1 ? 0.45 : 1; ctx.fillRect(x + 2, y + 2 + (cell - 4) * (1 - fill), cell - 4, (cell - 4) * fill); ctx.globalAlpha = 1; }
+      }
+      text(`${t.toFixed(1)} / ${cap} tokens · +${cfg.rate}/s`, r[0], gy + rows * (cell + gap) + 12, col.text, 11);
+      text('ratelimit:demo|client', r[0], r[1] + rh / 2 - 14, col.dim, 10);
+    }
+
+    // Packets
+    S.dots.forEach((d) => {
+      const a = pos(d.a), b = pos(d.b);
+      const k = Math.max(0, Math.min(1, (S.now - d.t0) / (d.t1 - d.t0)));
+      const x = a[0] + (b[0] - a[0]) * k, y = a[1] + (b[1] - a[1]) * k;
+      const pulse = d.stuck ? 1 + 0.5 * Math.sin(S.now / 80) : 1;
+      ctx.beginPath(); ctx.arc(x, y, 4 * pulse, 0, Math.PI * 2);
+      if (d.kind === 'degradedDenied') { ctx.strokeStyle = kindColor[d.kind]; ctx.lineWidth = 2; ctx.stroke(); ctx.lineWidth = 1; }
+      else { ctx.fillStyle = d.stuck ? col.warn : kindColor[d.kind]; ctx.fill(); }
+    });
+  }
+
+  const median = (xs) => {
+    if (!xs.length) return '–';
+    const s = xs.slice().sort((a, b) => a - b);
+    return Math.round(s[Math.floor(s.length / 2)]) + ' ms';
+  };
+  let lastPanel = 0;
+  function panel() {
+    Object.keys(S.m).forEach((k) => { $('m-' + k).textContent = S.m[k]; });
+    $('ds').classList.toggle('bad', S.m.doubleSpent > 0);
+    $('p-healthy').textContent = median(S.lat.healthy);
+    $('p-degraded').textContent = median(S.lat.degraded);
+    $('log').innerHTML = '';
+    S.logs.forEach((l) => {
+      const div = document.createElement('div');
+      div.textContent = `${(l.t / 1000).toFixed(1).padStart(6)}s  ${l.msg}`;
+      $('log').appendChild(div);
+    });
+  }
+
+  let prev = performance.now();
+  function frame(t) {
+    const dt = Math.min(100, t - prev);
+    prev = t;
+    // Small substeps keep event ordering exact at low latency settings.
+    let left = dt * cfg.speed;
+    while (left > 0) { const d = Math.min(5, left); Sim.step(d); left -= d; }
+    draw();
+    if (t - lastPanel > 100) { panel(); lastPanel = t; }
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
